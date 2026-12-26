@@ -39,10 +39,10 @@ index 8b8a47d25..6d115be3b 100644
  // Writes what's on the screen, 480x272 RGBA, for the emulator tests
 diff --git a/include/platform/psp_text.h b/include/platform/psp_text.h
 new file mode 100644
-index 000000000..b27d81916
+index 000000000..e9e45851d
 --- /dev/null
 +++ b/include/platform/psp_text.h
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,29 @@
 +#ifndef GUARD_PLATFORM_PSP_TEXT_H
 +#define GUARD_PLATFORM_PSP_TEXT_H
 +
@@ -53,7 +53,8 @@ index 000000000..b27d81916
 +{
 +    int instant, autoAdvance;
 +    // Times in tenths of a second
-+    int shortTime, shortWords, perWord, longTime;
++    int shortTime, shortWords, longTime;
++    int perWord; // in hundredths of a second, the other times in tenths
 +    // In battle every page takes battleTime; autoFight also picks FIGHT and
 +    // the first move
 +    int battleTime, autoFight;
@@ -218,7 +219,7 @@ index 1f8bee725..f9f655db4 100644
 +}
 +#endif
 diff --git a/src/platform/psp.c b/src/platform/psp.c
-index 56d1f67b0..59e7272af 100644
+index 56d1f67b0..b3516b10e 100644
 --- a/src/platform/psp.c
 +++ b/src/platform/psp.c
 @@ -28,6 +28,16 @@
@@ -286,7 +287,7 @@ index 56d1f67b0..59e7272af 100644
      long size;
      char *line;
  
-@@ -134,8 +159,48 @@ static void LoadSettings(void)
+@@ -134,8 +159,50 @@ static void LoadSettings(void)
              sSettings.slot = ClampSetting(value, 1, NUM_SLOTS, 1);
          else if (strcmp(name, "scale") == 0)
              sSettings.scale = ClampSetting(value, 0, PSP_SCALE_COUNT - 1, PSP_SCALE_FIT);
@@ -318,8 +319,10 @@ index 56d1f67b0..59e7272af 100644
 +            gPspText.shortTime = ClampSetting(value, 1, 50, 5);
 +        else if (strcmp(name, "text_short_words") == 0)
 +            gPspText.shortWords = ClampSetting(value, 0, 20, 3);
-+        else if (strcmp(name, "text_per_word") == 0)
-+            gPspText.perWord = ClampSetting(value, 0, 10, 1);
++        else if (strcmp(name, "text_per_word") == 0) // tenths, from older builds
++            gPspText.perWord = ClampSetting(value, 0, 10, 1) * 10;
++        else if (strcmp(name, "text_per_word_hundredths") == 0)
++            gPspText.perWord = ClampSetting(value, 0, 100, 10);
 +        else if (strcmp(name, "text_long") == 0)
 +            gPspText.longTime = ClampSetting(value, 1, 100, 15);
 +        else if (strcmp(name, "text_battle") == 0)
@@ -337,7 +340,7 @@ index 56d1f67b0..59e7272af 100644
          else if (strcmp(name, "circle_is_a") == 0)
              sSettings.circleIsA = value != 0;
          else if (strcmp(name, "frameskip") == 0)
-@@ -152,7 +217,7 @@ static void LoadSettings(void)
+@@ -152,7 +219,7 @@ static void LoadSettings(void)
  static void StoreSettings(void)
  {
      char path[300];
@@ -346,7 +349,7 @@ index 56d1f67b0..59e7272af 100644
      int length;
  
      SettingsPath(path, sizeof(path));
-@@ -163,7 +228,36 @@ static void StoreSettings(void)
+@@ -163,7 +230,36 @@ static void StoreSettings(void)
                        "# 0 fits the screen keeping the shape, 1 stretches, 2 is twice the size cut at the\n"
                        "# top and bottom, 3 is the GBA's size\n"
                        "scale = %d\n"
@@ -371,7 +374,7 @@ index 56d1f67b0..59e7272af 100644
 +                      "# added for each further word, and at most\n"
 +                      "text_short = %d\n"
 +                      "text_short_words = %d\n"
-+                      "text_per_word = %d\n"
++                      "text_per_word_hundredths = %d\n"
 +                      "text_long = %d\n"
 +                      "# In battle: the time for every page, and whether holding A also fights\n"
 +                      "text_battle = %d\n"
@@ -384,7 +387,7 @@ index 56d1f67b0..59e7272af 100644
                        "# 1 makes Circle the A button and Cross the B button\n"
                        "circle_is_a = %d\n"
                        "# 0 skips drawing frames when the PSP falls behind, 1 slows the game down instead\n"
-@@ -173,7 +267,13 @@ static void StoreSettings(void)
+@@ -173,7 +269,13 @@ static void StoreSettings(void)
                        "turbo_speed = %d\n"
                        "# 1 writes what the game is doing to trace.bin all the time, to find crashes (slow)\n"
                        "trace = %d\n",
@@ -399,7 +402,7 @@ index 56d1f67b0..59e7272af 100644
                        sSettings.frameskip, sSettings.showSpeed, sSettings.turboSpeed, sSettings.trace);
      PspHw_WriteFile(path, text, length);
  }
-@@ -571,17 +671,46 @@ enum
+@@ -571,17 +673,46 @@ enum
  {
      ROW_SETTING_SCALE,
      ROW_SETTING_FILTER,
@@ -446,7 +449,7 @@ index 56d1f67b0..59e7272af 100644
      int row;
      bool changed;
  } sSettingsMenu;
-@@ -590,6 +719,8 @@ static void OpenSettings(void)
+@@ -590,6 +721,8 @@ static void OpenSettings(void)
  {
      sSettingsMenu.open = true;
      sSettingsMenu.row = 0;
@@ -455,7 +458,7 @@ index 56d1f67b0..59e7272af 100644
      sSettingsMenu.changed = false;
  }
  
-@@ -600,6 +731,34 @@ static void CloseSettings(void)
+@@ -600,6 +733,34 @@ static void CloseSettings(void)
          StoreSettings();
  }
  
@@ -469,7 +472,7 @@ index 56d1f67b0..59e7272af 100644
 +
 +static void ResetText(void)
 +{
-+    static const struct PspTextSettings text = {1, 1, 5, 3, 1, 15, 5, 1};
++    static const struct PspTextSettings text = {1, 1, 5, 3, 10, 15, 5, 1};
 +
 +    gPspText = text;
 +}
@@ -490,7 +493,7 @@ index 56d1f67b0..59e7272af 100644
  static void ChangeSetting(int row, int delta)
  {
      switch (row)
-@@ -608,7 +767,31 @@ static void ChangeSetting(int row, int delta)
+@@ -608,7 +769,31 @@ static void ChangeSetting(int row, int delta)
          sSettings.scale = (sSettings.scale + delta + PSP_SCALE_COUNT) % PSP_SCALE_COUNT;
          break;
      case ROW_SETTING_FILTER:
@@ -523,7 +526,7 @@ index 56d1f67b0..59e7272af 100644
          break;
      case ROW_SETTING_BUTTONS:
          sSettings.circleIsA = !sSettings.circleIsA;
-@@ -622,14 +805,137 @@ static void ChangeSetting(int row, int delta)
+@@ -622,14 +807,139 @@ static void ChangeSetting(int row, int delta)
      case ROW_SETTING_SPEED:
          sSettings.showSpeed = !sSettings.showSpeed;
          break;
@@ -573,7 +576,7 @@ index 56d1f67b0..59e7272af 100644
 +        gPspText.shortWords = Step(gPspText.shortWords, delta, 0, 20);
 +        break;
 +    case TEXT_PER_WORD:
-+        gPspText.perWord = Step(gPspText.perWord, delta, 0, 10);
++        gPspText.perWord = Step(gPspText.perWord, delta, 0, 100);
 +        break;
 +    case TEXT_LONG:
 +        gPspText.longTime = Step(gPspText.longTime, delta, 1, 100);
@@ -613,6 +616,8 @@ index 56d1f67b0..59e7272af 100644
 +            snprintf(value, sizeof(value), "%s", gPspText.autoFight ? "On" : "Off");
 +        else if (i == TEXT_SHORT_WORDS)
 +            snprintf(value, sizeof(value), "%d", gPspText.shortWords);
++        else if (i == TEXT_PER_WORD)
++            snprintf(value, sizeof(value), "%d.%02d s", time / 100, time % 100);
 +        else if (i != TEXT_BACK)
 +            snprintf(value, sizeof(value), "%d.%d s", time / 10, time % 10);
 +        else
@@ -661,7 +666,7 @@ index 56d1f67b0..59e7272af 100644
      if (pressed & (PSP_BTN_NOTE | PSP_BTN_CIRCLE | PSP_BTN_TRIANGLE))
      {
          CloseSettings();
-@@ -639,9 +945,9 @@ static void UpdateSettings(u32 pressed)
+@@ -639,9 +949,9 @@ static void UpdateSettings(u32 pressed)
          sSettingsMenu.row = (sSettingsMenu.row + ROW_COUNT - 1) % ROW_COUNT;
      if (pressed & PSP_BTN_DOWN)
          sSettingsMenu.row = (sSettingsMenu.row + 1) % ROW_COUNT;
@@ -673,7 +678,7 @@ index 56d1f67b0..59e7272af 100644
          ChangeSetting(sSettingsMenu.row, 1);
      if (pressed & PSP_BTN_CROSS)
      {
-@@ -652,13 +958,56 @@ static void UpdateSettings(u32 pressed)
+@@ -652,13 +962,56 @@ static void UpdateSettings(u32 pressed)
      }
  }
  
@@ -730,7 +735,7 @@ index 56d1f67b0..59e7272af 100644
      PspHw_Print(2, row, COLOR_YELLOW, "POKEMON FIRERED PSP SETTINGS");
      row += 2;
      for (int i = 0; i < ROW_COUNT; i++, row++)
-@@ -674,8 +1023,45 @@ static void DrawSettings(void)
+@@ -674,8 +1027,45 @@ static void DrawSettings(void)
              value = sScaleNames[sSettings.scale];
              break;
          case ROW_SETTING_FILTER:
@@ -778,7 +783,7 @@ index 56d1f67b0..59e7272af 100644
              break;
          case ROW_SETTING_BUTTONS:
              name = "A and B buttons";
-@@ -693,8 +1079,16 @@ static void DrawSettings(void)
+@@ -693,8 +1083,16 @@ static void DrawSettings(void)
              name = "Show speed";
              value = sSettings.showSpeed ? "On" : "Off";
              break;
@@ -796,7 +801,7 @@ index 56d1f67b0..59e7272af 100644
              name = "Back to the game";
              break;
          }
-@@ -707,6 +1101,7 @@ static void DrawSettings(void)
+@@ -707,6 +1105,7 @@ static void DrawSettings(void)
          }
      }
      PspHw_Print(2, 30, COLOR_GRAY, "Left and Right: change   Circle or the note button: back");
@@ -804,7 +809,7 @@ index 56d1f67b0..59e7272af 100644
  }
  
  // The save file screen, from FILE SELECT in the start menu and the main menu
-@@ -1662,6 +2057,7 @@ int main(int argc, char **argv)
+@@ -1662,6 +2061,7 @@ int main(int argc, char **argv)
      snprintf(path, sizeof(path), "%ssaves", sBaseDir);
      PspHw_MakeDir(path);
      LoadSettings();
@@ -812,7 +817,7 @@ index 56d1f67b0..59e7272af 100644
      if (sSettings.trace)
      {
          snprintf(path, sizeof(path), "%strace.bin", sBaseDir);
-@@ -1763,6 +2159,8 @@ int main(int argc, char **argv)
+@@ -1763,6 +2163,8 @@ int main(int argc, char **argv)
  #endif
          sKeys = menuWasOpen ? 0 : MapButtons(buttons & ~sMaskedButtons);
  
@@ -821,7 +826,7 @@ index 56d1f67b0..59e7272af 100644
  #ifdef CGB_BENCH
          if (sTotalFrames == 3500)
          {
-@@ -1844,6 +2242,7 @@ int main(int argc, char **argv)
+@@ -1844,6 +2246,7 @@ int main(int argc, char **argv)
          {
              SwitchSlotIfPending();
              ENTER_VBLANK();
@@ -829,7 +834,7 @@ index 56d1f67b0..59e7272af 100644
              framesRun++;
              speedFrames++;
              timeStart = PspHw_Microseconds();
-@@ -1876,6 +2275,7 @@ int main(int argc, char **argv)
+@@ -1876,6 +2279,7 @@ int main(int argc, char **argv)
  #endif
                  image = image == images[0] ? images[1] : images[0];
                  DrawFrame(image);
@@ -837,7 +842,7 @@ index 56d1f67b0..59e7272af 100644
                  speedDrawn++;
  #ifdef PSP_TEST
                  {
-@@ -1952,11 +2352,11 @@ int main(int argc, char **argv)
+@@ -1952,11 +2356,11 @@ int main(int argc, char **argv)
              // Its picture may still be on its way to the screen from last time
              PspHw_FinishPresent();
              DrawSavesScreen();
@@ -1612,16 +1617,16 @@ index 5bd300639..b71b97076 100644
      return sceIoRemove(path) >= 0;
 diff --git a/src/platform/psp_text.c b/src/platform/psp_text.c
 new file mode 100644
-index 000000000..a5d60dac5
+index 000000000..2c7229dfc
 --- /dev/null
 +++ b/src/platform/psp_text.c
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,87 @@
 +#if defined(PORTABLE) && defined(__PSP__)
 +#include "global.h"
 +#include "main.h"
 +#include "platform/psp_text.h"
 +
-+struct PspTextSettings gPspText = {1, 1, 5, 3, 1, 15, 5, 1};
++struct PspTextSettings gPspText = {1, 1, 5, 3, 10, 15, 5, 1};
 +bool8 gPspTextCounting;
 +
 +static u32 sFrame, sLastWait, sShown;
@@ -1653,14 +1658,15 @@ index 000000000..a5d60dac5
 +    sShown = 0;
 +}
 +
++// time in hundredths of a second
 +static bool8 Turn(int time)
 +{
 +    // A new wait starts from nothing
 +    if (sFrame - sLastWait > 1)
 +        sShown = 0;
 +    sLastWait = sFrame;
-+    // 6 frames are a tenth of a second
-+    if (gPspText.autoAdvance && JOY_HELD(A_BUTTON) && sShown >= (u32)time * 6)
++    // 60 frames a second
++    if (gPspText.autoAdvance && JOY_HELD(A_BUTTON) && sShown >= (u32)time * 6 / 10)
 +    {
 +        PspText_PageDone();
 +        return TRUE;
@@ -1671,26 +1677,26 @@ index 000000000..a5d60dac5
 +
 +bool8 PspText_AutoAdvance(void)
 +{
-+    int time = gPspText.shortTime;
++    int time = gPspText.shortTime * 10;
 +
 +    // The same few things over and over: one short time for all of them
 +    if (gMain.inBattle)
-+        return Turn(gPspText.battleTime);
++        return Turn(gPspText.battleTime * 10);
 +    if (sWords > gPspText.shortWords)
 +        time += (sWords - gPspText.shortWords) * gPspText.perWord;
-+    if (time > gPspText.longTime)
-+        time = gPspText.longTime;
++    if (time > gPspText.longTime * 10)
++        time = gPspText.longTime * 10;
 +    return Turn(time);
 +}
 +
 +bool8 PspText_AutoStats(void)
 +{
-+    return Turn(gPspText.battleTime);
++    return Turn(gPspText.battleTime * 10);
 +}
 +
 +bool8 PspText_AutoFight(void)
 +{
-+    return gPspText.autoFight && Turn(gPspText.battleTime);
++    return gPspText.autoFight && Turn(gPspText.battleTime * 10);
 +}
 +
 +u16 PspText_BattleWait(u16 frames)
