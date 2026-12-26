@@ -16,6 +16,7 @@ Everything is in the settings menu (the music note button), saved in `settings.i
 - xBRZ filter (besides raw and smooth), motion blend
 - Scanlines or LCD grid, colour correction with saturation, contrast, brightness
 - Volume
+- How long ago the game was saved, at the bottom of the menu
 - A fix meant to stop tearing at the bottom of the screen
 
 **Text** (submenu)

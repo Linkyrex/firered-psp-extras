@@ -1,5 +1,5 @@
 diff --git a/include/platform/psp_hw.h b/include/platform/psp_hw.h
-index 8b8a47d25..b05862278 100644
+index 8b8a47d25..6d115be3b 100644
 --- a/include/platform/psp_hw.h
 +++ b/include/platform/psp_hw.h
 @@ -81,7 +81,20 @@ uint64_t PspHw_Microseconds(void);
@@ -24,11 +24,15 @@ index 8b8a47d25..b05862278 100644
  void PspHw_Print(int column, int row, uint32_t color, const char *text);
  void PspHw_Present(void);
  // Waits for the frame given to PspHw_Present to be ready, and shows it (it's
-@@ -104,6 +117,8 @@ long PspHw_ReadFile(const char *path, void *buffer, size_t size);
+@@ -104,6 +117,12 @@ long PspHw_ReadFile(const char *path, void *buffer, size_t size);
  bool PspHw_WriteFileSafely(const char *path, const void *data, size_t size);
  bool PspHw_WriteFile(const char *path, const void *data, size_t size);
  bool PspHw_RemoveFile(const char *path);
 +// When the file was last written, as YYYYMMDDhhmmss; 0 if there's none
++// Minutes since the file was written, -1 if there is none
++int PspHw_FileAge(const char *path);
++// A floppy disk, two text columns wide, shown with the next frame's text
++void PspHw_SaveIcon(int column, int row);
 +uint64_t PspHw_FileTime(const char *path);
  void PspHw_MakeDir(const char *path);
  
@@ -214,7 +218,7 @@ index 1f8bee725..f9f655db4 100644
 +}
 +#endif
 diff --git a/src/platform/psp.c b/src/platform/psp.c
-index 56d1f67b0..a5a823892 100644
+index 56d1f67b0..59e7272af 100644
 --- a/src/platform/psp.c
 +++ b/src/platform/psp.c
 @@ -28,6 +28,16 @@
@@ -669,7 +673,40 @@ index 56d1f67b0..a5a823892 100644
          ChangeSetting(sSettingsMenu.row, 1);
      if (pressed & PSP_BTN_CROSS)
      {
-@@ -656,9 +962,23 @@ static void DrawSettings(void)
+@@ -652,13 +958,56 @@ static void UpdateSettings(u32 pressed)
+     }
+ }
+ 
++// "Last save: 3 min ago" at the bottom of the menu, from the save file's date
++static void DrawLastSave(void)
++{
++    static u64 sChecked;
++    static int sAge;
++    char path[300], text[PSP_TEXT_COLUMNS + 1];
++    u64 now = PspHw_Microseconds();
++
++    // Asking the memory stick once a second is enough
++    if (sChecked == 0 || now - sChecked >= 1000000)
++    {
++        SlotPath(sSettings.slot, path, sizeof(path));
++        sAge = PspHw_FileAge(path);
++        sChecked = now;
++    }
++    if (sAge < 0)
++        snprintf(text, sizeof(text), "Last save: none yet");
++    else if (sAge < 1)
++        snprintf(text, sizeof(text), "Last save: just now");
++    else if (sAge < 60)
++        snprintf(text, sizeof(text), "Last save: %d min ago", sAge);
++    else if (sAge < 48 * 60)
++        snprintf(text, sizeof(text), "Last save: %d h %d min ago", sAge / 60, sAge % 60);
++    else
++        snprintf(text, sizeof(text), "Last save: %d days ago", sAge / (24 * 60));
++    PspHw_SaveIcon(2, 32);
++    PspHw_Print(4, 32, COLOR_WHITE, text);
++}
++
+ static void DrawSettings(void)
  {
      static const char *const sScaleNames[] = {"Fit", "Stretch", "2x (cropped)", "Original size"};
      static const char *const sFrameskipNames[] = {"Auto", "Off"};
@@ -693,7 +730,7 @@ index 56d1f67b0..a5a823892 100644
      PspHw_Print(2, row, COLOR_YELLOW, "POKEMON FIRERED PSP SETTINGS");
      row += 2;
      for (int i = 0; i < ROW_COUNT; i++, row++)
-@@ -674,8 +994,45 @@ static void DrawSettings(void)
+@@ -674,8 +1023,45 @@ static void DrawSettings(void)
              value = sScaleNames[sSettings.scale];
              break;
          case ROW_SETTING_FILTER:
@@ -741,7 +778,7 @@ index 56d1f67b0..a5a823892 100644
              break;
          case ROW_SETTING_BUTTONS:
              name = "A and B buttons";
-@@ -693,8 +1050,16 @@ static void DrawSettings(void)
+@@ -693,8 +1079,16 @@ static void DrawSettings(void)
              name = "Show speed";
              value = sSettings.showSpeed ? "On" : "Off";
              break;
@@ -759,7 +796,15 @@ index 56d1f67b0..a5a823892 100644
              name = "Back to the game";
              break;
          }
-@@ -1662,6 +2027,7 @@ int main(int argc, char **argv)
+@@ -707,6 +1101,7 @@ static void DrawSettings(void)
+         }
+     }
+     PspHw_Print(2, 30, COLOR_GRAY, "Left and Right: change   Circle or the note button: back");
++    DrawLastSave();
+ }
+ 
+ // The save file screen, from FILE SELECT in the start menu and the main menu
+@@ -1662,6 +2057,7 @@ int main(int argc, char **argv)
      snprintf(path, sizeof(path), "%ssaves", sBaseDir);
      PspHw_MakeDir(path);
      LoadSettings();
@@ -767,7 +812,7 @@ index 56d1f67b0..a5a823892 100644
      if (sSettings.trace)
      {
          snprintf(path, sizeof(path), "%strace.bin", sBaseDir);
-@@ -1763,6 +2129,8 @@ int main(int argc, char **argv)
+@@ -1763,6 +2159,8 @@ int main(int argc, char **argv)
  #endif
          sKeys = menuWasOpen ? 0 : MapButtons(buttons & ~sMaskedButtons);
  
@@ -776,7 +821,7 @@ index 56d1f67b0..a5a823892 100644
  #ifdef CGB_BENCH
          if (sTotalFrames == 3500)
          {
-@@ -1844,6 +2212,7 @@ int main(int argc, char **argv)
+@@ -1844,6 +2242,7 @@ int main(int argc, char **argv)
          {
              SwitchSlotIfPending();
              ENTER_VBLANK();
@@ -784,7 +829,7 @@ index 56d1f67b0..a5a823892 100644
              framesRun++;
              speedFrames++;
              timeStart = PspHw_Microseconds();
-@@ -1876,6 +2245,7 @@ int main(int argc, char **argv)
+@@ -1876,6 +2275,7 @@ int main(int argc, char **argv)
  #endif
                  image = image == images[0] ? images[1] : images[0];
                  DrawFrame(image);
@@ -792,7 +837,7 @@ index 56d1f67b0..a5a823892 100644
                  speedDrawn++;
  #ifdef PSP_TEST
                  {
-@@ -1952,11 +2322,11 @@ int main(int argc, char **argv)
+@@ -1952,11 +2352,11 @@ int main(int argc, char **argv)
              // Its picture may still be on its way to the screen from last time
              PspHw_FinishPresent();
              DrawSavesScreen();
@@ -1124,7 +1169,7 @@ index 000000000..c4c85e8a9
 +    PspHw_Print(2, 30, COLOR_GRAY, "Left and Right: change   Circle: back");
 +}
 diff --git a/src/platform/psp_hw.c b/src/platform/psp_hw.c
-index 5bd300639..f71afb81a 100644
+index 5bd300639..b71b97076 100644
 --- a/src/platform/psp_hw.c
 +++ b/src/platform/psp_hw.c
 @@ -1,6 +1,7 @@
@@ -1395,14 +1440,14 @@ index 5bd300639..f71afb81a 100644
 +        sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
 +        {
 +            int filter = sLook.filter == PSP_FILTER_SMOOTH && scale != PSP_SCALE_1X ? GU_LINEAR : GU_NEAREST;
- 
--        verts = sceGuGetMemory(strips * 2 * sizeof(struct TexVertex));
--        for (int i = 0; i < strips; i++)
++
 +            sceGuTexFilter(filter, filter);
 +        }
 +        sceGuTexWrap(GU_CLAMP, GU_CLAMP);
 +        sceGuTexFlush();
-+
+ 
+-        verts = sceGuGetMemory(strips * 2 * sizeof(struct TexVertex));
+-        for (int i = 0; i < strips; i++)
 +        // In strips 32 texels wide, which the texture cache handles best
          {
 -            int su0 = u0 + i * 32;
@@ -1471,7 +1516,56 @@ index 5bd300639..f71afb81a 100644
      // The game's fade over the whole frame (see DrawFrameFade): black or
      // white over the picture, as strong as the fade
      if ((fade & 0xFF) != 0)
-@@ -645,7 +863,8 @@ static int AudioThread(SceSize args, void *argp)
+@@ -513,6 +731,36 @@ void PspHw_Present(void)
+     sPresentPending = true;
+ }
+ 
++static int sIconColumn, sIconRow;
++static bool sIconWanted;
++
++void PspHw_SaveIcon(int column, int row)
++{
++    sIconColumn = column;
++    sIconRow = row;
++    sIconWanted = true;
++}
++
++// Body with a cut corner, the metal slide above, the label below
++static void DrawSaveIcon(void)
++{
++    static const char *const sFloppy[12] = {
++        "###########.", "##ooooo#o###", "##ooooo#o###", "##ooooooo###", "############", "############",
++        "##oooooooo##", "##o-----oo##", "##ooooooooo#", "##o-----oo##", "##ooooooooo#", "############",
++    };
++    u32 *screen = (u32 *)(0x44000000 + (uintptr_t)sDrawBuffer);
++
++    for (int y = 0; y < 12; y++)
++        for (int x = 0; x < 12; x++)
++        {
++            char c = sFloppy[y][x];
++            u32 color = c == '#' ? 0xFFE0A050 : c == 'o' ? 0xFFFFFFFF : c == '-' ? 0xFF808080 : 0;
++
++            if (color != 0)
++                screen[(sIconRow * 8 - 2 + y) * BUFFER_WIDTH + sIconColumn * 8 + x] = color;
++        }
++}
++
+ void PspHw_FinishPresent(void)
+ {
+     if (!sPresentPending)
+@@ -549,6 +797,11 @@ void PspHw_FinishPresent(void)
+         sNumTextRuns = 0;
+         sTextUsed = 0;
+     }
++    if (sIconWanted)
++    {
++        sIconWanted = false;
++        DrawSaveIcon();
++    }
+ 
+     // Shown at the next refresh without waiting for it; the next frame is
+     // drawn in the buffer shown two frames ago, which the screen has left
+@@ -645,7 +898,8 @@ static int AudioThread(SceSize args, void *argp)
              }
          }
          sRingRead = read;
@@ -1481,10 +1575,26 @@ index 5bd300639..f71afb81a 100644
          buffer ^= 1;
      }
      return 0;
-@@ -748,6 +967,18 @@ bool PspHw_WriteFileSafely(const char *path, const void *data, size_t size)
+@@ -748,6 +1002,34 @@ bool PspHw_WriteFileSafely(const char *path, const void *data, size_t size)
      return true;
  }
  
++int PspHw_FileAge(const char *path)
++{
++    SceIoStat stat;
++    ScePspDateTime now;
++    u64 then, current;
++
++    memset(&stat, 0, sizeof(stat));
++    if (sceIoGetstat(path, &stat) < 0)
++        return -1;
++    sceRtcGetCurrentClockLocalTime(&now);
++    if (sceRtcGetTick((const ScePspDateTime *)&stat.sce_st_mtime, &then) < 0 || sceRtcGetTick(&now, &current) < 0)
++        return -1;
++    // Both in ticks of a microsecond
++    return current > then ? (int)((current - then) / 60000000) : 0;
++}
++
 +uint64_t PspHw_FileTime(const char *path)
 +{
 +    SceIoStat stat;
