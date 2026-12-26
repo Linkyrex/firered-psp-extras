@@ -1617,10 +1617,10 @@ index 5bd300639..b71b97076 100644
      return sceIoRemove(path) >= 0;
 diff --git a/src/platform/psp_text.c b/src/platform/psp_text.c
 new file mode 100644
-index 000000000..2c7229dfc
+index 000000000..57f409a79
 --- /dev/null
 +++ b/src/platform/psp_text.c
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,94 @@
 +#if defined(PORTABLE) && defined(__PSP__)
 +#include "global.h"
 +#include "main.h"
@@ -1696,7 +1696,14 @@ index 000000000..2c7229dfc
 +
 +bool8 PspText_AutoFight(void)
 +{
-+    return gPspText.autoFight && Turn(gPspText.battleTime * 10);
++    // A choice is only made by holding A on into a menu: the time counts
++    // while it is down, and a new press picks what the cursor is on
++    if (!gPspText.autoFight || !JOY_HELD(A_BUTTON) || JOY_NEW(A_BUTTON))
++    {
++        sShown = 0;
++        return FALSE;
++    }
++    return Turn(gPspText.battleTime * 10);
 +}
 +
 +u16 PspText_BattleWait(u16 frames)
