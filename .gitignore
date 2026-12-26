@@ -1,0 +1,5 @@
+/work/
+*.gba
+*.sav
+*.srm
+.DS_Store

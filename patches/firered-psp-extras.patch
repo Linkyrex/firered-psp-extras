@@ -1,0 +1,1954 @@
+diff --git a/include/platform/psp_hw.h b/include/platform/psp_hw.h
+index 8b8a47d25..b05862278 100644
+--- a/include/platform/psp_hw.h
++++ b/include/platform/psp_hw.h
+@@ -81,7 +81,20 @@ uint64_t PspHw_Microseconds(void);
+ // A frame: the game's picture (240x160, ABGR1555), maybe dimmed under the
+ // menu, then text on top, then shown at the next vertical blank
+ // fade: the game's fade over the whole frame, see DrawFrameFade
+-void PspHw_DrawGame(const uint16_t *image, int width, int stride, int scale, bool filter, int dim, bool zoom, unsigned int fade);
++// What the settings menu does to the picture and the sound
++enum { PSP_FILTER_RAW, PSP_FILTER_SMOOTH, PSP_FILTER_XBRZ, PSP_FILTER_COUNT };
++enum { PSP_OVERLAY_OFF, PSP_OVERLAY_LINES, PSP_OVERLAY_GRID, PSP_OVERLAY_COUNT };
++struct PspHwLook
++{
++    int filter, motionBlend, overlay, overlayStrength;
++    int colorCorrection, saturation, contrast, brightness; // percent
++    int volume;
++};
++void PspHw_SetLook(const struct PspHwLook *look);
++// Where the background is scrolled to in the next picture, for xBRZ to keep
++// what it has already filtered
++void PspHw_SetScroll(int x, int y);
++void PspHw_DrawGame(const uint16_t *image, int width, int stride, int scale, bool blend, int dim, bool zoom, unsigned int fade);
+ void PspHw_Print(int column, int row, uint32_t color, const char *text);
+ void PspHw_Present(void);
+ // Waits for the frame given to PspHw_Present to be ready, and shows it (it's
+@@ -104,6 +117,8 @@ long PspHw_ReadFile(const char *path, void *buffer, size_t size);
+ bool PspHw_WriteFileSafely(const char *path, const void *data, size_t size);
+ bool PspHw_WriteFile(const char *path, const void *data, size_t size);
+ bool PspHw_RemoveFile(const char *path);
++// When the file was last written, as YYYYMMDDhhmmss; 0 if there's none
++uint64_t PspHw_FileTime(const char *path);
+ void PspHw_MakeDir(const char *path);
+ 
+ // Writes what's on the screen, 480x272 RGBA, for the emulator tests
+diff --git a/include/platform/psp_text.h b/include/platform/psp_text.h
+new file mode 100644
+index 000000000..b3138a990
+--- /dev/null
++++ b/include/platform/psp_text.h
+@@ -0,0 +1,23 @@
++#ifndef GUARD_PLATFORM_PSP_TEXT_H
++#define GUARD_PLATFORM_PSP_TEXT_H
++
++// Faster dialogue on the PSP: a page appears at once, and holding A turns the
++// pages by itself, after a time that depends on how many words they have
++
++struct PspTextSettings
++{
++    int instant, autoAdvance;
++    // Times in tenths of a second
++    int shortTime, shortWords, perWord, longTime, statsTime;
++};
++extern struct PspTextSettings gPspText;
++// Set while the printers run, so that only dialogue's words are counted
++extern bool8 gPspTextCounting;
++
++void PspText_Frame(void);        // once a game frame
++void PspText_Glyph(u16 glyph);   // a printed character, 0 for a line break
++void PspText_PageDone(void);     // the words so far have been read
++bool8 PspText_AutoAdvance(void); // once a frame while waiting for A
++bool8 PspText_AutoStats(void);   // the same, on a page of level-up stats
++
++#endif // GUARD_PLATFORM_PSP_TEXT_H
+diff --git a/include/platform/psp_xbrz.h b/include/platform/psp_xbrz.h
+new file mode 100644
+index 000000000..0092a49ee
+--- /dev/null
++++ b/include/platform/psp_xbrz.h
+@@ -0,0 +1,12 @@
++#pragma once
++#include <stdbool.h>
++#include <stdint.h>
++/* Both buffers wrap around: pixel (x, y) of a picture scrolled by (sx, sy) lies
++ * at ((x + sx) % 512, (y + sy) % 256), its four results at twice that. */
++enum { XBRZ_IN_STRIDE = 512, XBRZ_IN_ROWS = 256, XBRZ_OUT_STRIDE = 1024, XBRZ_OUT_ROWS = 512 };
++bool Xbrz_Init(void);
++/* Where the graphics chip puts the next picture (5551). */
++uint16_t *Xbrz_Input(void);
++/* Filters it to twice the size. Returns the result, 5551. */
++const uint16_t *Xbrz_Run(int w, int h, int scrollX, int scrollY, unsigned timeLimit);
++extern unsigned gXbrzBlocks, gXbrzFiltered, gXbrzMicros;
+diff --git a/src/battle_script_commands.c b/src/battle_script_commands.c
+index 25569297b..710895b83 100644
+--- a/src/battle_script_commands.c
++++ b/src/battle_script_commands.c
+@@ -1,3 +1,7 @@
++#ifdef __PSP__
++#include "global.h"
++#include "platform/psp_text.h"
++#endif
+ #include "global.h"
+ #include "gflib.h"
+ #include "item.h"
+@@ -5725,7 +5729,11 @@ static void Cmd_drawlvlupbox(void)
+         }
+         break;
+     case 6:
++#ifdef __PSP__
++        if (gMain.newKeys != 0 || PspText_AutoStats())
++#else
+         if (gMain.newKeys != 0)
++#endif
+         {
+             // Draw page 2 of level up box
+             PlaySE(SE_SELECT);
+@@ -5735,7 +5743,11 @@ static void Cmd_drawlvlupbox(void)
+         }
+         break;
+     case 8:
++#ifdef __PSP__
++        if (gMain.newKeys != 0 || PspText_AutoStats())
++#else
+         if (gMain.newKeys != 0)
++#endif
+         {
+             // Close level up box
+             PlaySE(SE_SELECT);
+diff --git a/src/overworld.c b/src/overworld.c
+index 1f8bee725..f9f655db4 100644
+--- a/src/overworld.c
++++ b/src/overworld.c
+@@ -3606,3 +3606,10 @@ static void SpriteCB_LinkPlayer(struct Sprite *sprite)
+         sprite->data[7]++;
+     }
+ }
++
++#ifdef __PSP__
++bool32 PspOverworldShown(void)
++{
++    return gMain.callback2 == CB2_Overworld;
++}
++#endif
+diff --git a/src/platform/psp.c b/src/platform/psp.c
+index 56d1f67b0..4a7463780 100644
+--- a/src/platform/psp.c
++++ b/src/platform/psp.c
+@@ -28,6 +28,16 @@
+ #include "gba/flash_internal.h"
+ #include "platform/framedraw.h"
+ #include "platform/psp_hw.h"
++#include "platform/psp_text.h"
++#include "new_game.h"
++bool32 PspOverworldShown(void);
++#include "constants/map_types.h"
++#include "palette.h"
++#include "link.h"
++#include "load_save.h"
++#include "overworld.h"
++#include "script.h"
++#include "quest_log.h"
+ #include "platform/system.h"
+ #include "cgb_audio.h"
+ 
+@@ -53,7 +63,7 @@ static struct
+ {
+     int slot;
+     int scale;
+-    bool filter;
++    struct PspHwLook look;
+     bool circleIsA;
+     int frameskip;
+     bool showSpeed;
+@@ -62,13 +72,28 @@ static struct
+ } sSettings = {
+     .slot = 1,
+     .scale = PSP_SCALE_FIT,
+-    .filter = false,
++    .look = {
++        .filter = PSP_FILTER_XBRZ,
++        .overlay = PSP_OVERLAY_LINES,
++        .overlayStrength = 30,
++        .colorCorrection = 1,
++        .saturation = 100,
++        .contrast = 100,
++        .brightness = 100,
++        .volume = 100,
++    },
+     .circleIsA = false,
+     .frameskip = FRAMESKIP_AUTO,
+     .showSpeed = false,
+     .turboSpeed = 2,
+ };
+ 
++static struct
++{
++    bool on, afterBattle;
++    int dueMinutes, forcedMinutes;
++} sAuto = {false, true, 3, 10};
++
+ // The folder EBOOT.PBP is in, ending with a slash
+ static char sBaseDir[256];
+ static u16 sKeys;
+@@ -114,7 +139,7 @@ static int ClampSetting(int value, int min, int max, int fallback)
+ static void LoadSettings(void)
+ {
+     char path[300];
+-    static char text[1024];
++    static char text[2560];
+     long size;
+     char *line;
+ 
+@@ -134,8 +159,46 @@ static void LoadSettings(void)
+             sSettings.slot = ClampSetting(value, 1, NUM_SLOTS, 1);
+         else if (strcmp(name, "scale") == 0)
+             sSettings.scale = ClampSetting(value, 0, PSP_SCALE_COUNT - 1, PSP_SCALE_FIT);
+-        else if (strcmp(name, "smoothing") == 0)
+-            sSettings.filter = value != 0;
++        else if (strcmp(name, "filter") == 0)
++            sSettings.look.filter = ClampSetting(value, 0, PSP_FILTER_COUNT - 1, PSP_FILTER_XBRZ);
++        else if (strcmp(name, "motion_blend") == 0)
++            sSettings.look.motionBlend = ClampSetting(value, 0, 2, 0);
++        else if (strcmp(name, "overlay") == 0)
++            sSettings.look.overlay = ClampSetting(value, 0, PSP_OVERLAY_COUNT - 1, PSP_OVERLAY_LINES);
++        else if (strcmp(name, "overlay_strength") == 0)
++            sSettings.look.overlayStrength = ClampSetting(value, 5, 80, 30);
++        else if (strcmp(name, "color_correction") == 0)
++            sSettings.look.colorCorrection = ClampSetting(value, 0, 1, 1);
++        else if (strcmp(name, "saturation") == 0)
++            sSettings.look.saturation = ClampSetting(value, 0, 200, 100);
++        else if (strcmp(name, "contrast") == 0)
++            sSettings.look.contrast = ClampSetting(value, 50, 150, 100);
++        else if (strcmp(name, "brightness") == 0)
++            sSettings.look.brightness = ClampSetting(value, 50, 150, 100);
++        else if (strcmp(name, "volume") == 0)
++            sSettings.look.volume = ClampSetting(value, 0, 100, 100);
++        else if (strcmp(name, "text_instant") == 0)
++            gPspText.instant = ClampSetting(value, 0, 1, 1);
++        else if (strcmp(name, "text_auto") == 0)
++            gPspText.autoAdvance = ClampSetting(value, 0, 1, 1);
++        else if (strcmp(name, "text_short") == 0)
++            gPspText.shortTime = ClampSetting(value, 1, 50, 5);
++        else if (strcmp(name, "text_short_words") == 0)
++            gPspText.shortWords = ClampSetting(value, 0, 20, 3);
++        else if (strcmp(name, "text_per_word") == 0)
++            gPspText.perWord = ClampSetting(value, 0, 10, 1);
++        else if (strcmp(name, "text_long") == 0)
++            gPspText.longTime = ClampSetting(value, 1, 100, 15);
++        else if (strcmp(name, "text_stats") == 0)
++            gPspText.statsTime = ClampSetting(value, 1, 100, 10);
++        else if (strcmp(name, "autosave") == 0)
++            sAuto.on = value != 0;
++        else if (strcmp(name, "autosave_battle") == 0)
++            sAuto.afterBattle = value != 0;
++        else if (strcmp(name, "autosave_due") == 0)
++            sAuto.dueMinutes = ClampSetting(value, 1, 60, 3);
++        else if (strcmp(name, "autosave_forced") == 0)
++            sAuto.forcedMinutes = ClampSetting(value, 1, 120, 10);
+         else if (strcmp(name, "circle_is_a") == 0)
+             sSettings.circleIsA = value != 0;
+         else if (strcmp(name, "frameskip") == 0)
+@@ -152,7 +215,7 @@ static void LoadSettings(void)
+ static void StoreSettings(void)
+ {
+     char path[300];
+-    char text[768];
++    char text[2048];
+     int length;
+ 
+     SettingsPath(path, sizeof(path));
+@@ -163,7 +226,35 @@ static void StoreSettings(void)
+                       "# 0 fits the screen keeping the shape, 1 stretches, 2 is twice the size cut at the\n"
+                       "# top and bottom, 3 is the GBA's size\n"
+                       "scale = %d\n"
+-                      "smoothing = %d\n"
++                      "# Filter: 0 raw pixels, 1 smooth, 2 xBRZ\n"
++                      "filter = %d\n"
++                      "# 0 off, 1 light, 2 strong: mixes in the previous picture\n"
++                      "motion_blend = %d\n"
++                      "# 0 off, 1 scanlines, 2 LCD grid, and how dark in percent\n"
++                      "overlay = %d\n"
++                      "overlay_strength = %d\n"
++                      "# 1 uses the three values below (percent), 0 the game's raw colours\n"
++                      "color_correction = %d\n"
++                      "saturation = %d\n"
++                      "contrast = %d\n"
++                      "brightness = %d\n"
++                      "volume = %d\n"
++                      "# Text: 1 shows a page at once; 1 turns pages while A is held\n"
++                      "text_instant = %d\n"
++                      "text_auto = %d\n"
++                      "# Times in tenths of a second: for a page of up to text_short_words words,\n"
++                      "# added for each further word, and at most\n"
++                      "text_short = %d\n"
++                      "text_short_words = %d\n"
++                      "text_per_word = %d\n"
++                      "text_long = %d\n"
++                      "# A page of level-up stats\n"
++                      "text_stats = %d\n"
++                      "# Autosave: on, also after battles, and minutes until it's due and forced\n"
++                      "autosave = %d\n"
++                      "autosave_battle = %d\n"
++                      "autosave_due = %d\n"
++                      "autosave_forced = %d\n"
+                       "# 1 makes Circle the A button and Cross the B button\n"
+                       "circle_is_a = %d\n"
+                       "# 0 skips drawing frames when the PSP falls behind, 1 slows the game down instead\n"
+@@ -173,7 +264,13 @@ static void StoreSettings(void)
+                       "turbo_speed = %d\n"
+                       "# 1 writes what the game is doing to trace.bin all the time, to find crashes (slow)\n"
+                       "trace = %d\n",
+-                      NUM_SLOTS, sSettings.slot, sSettings.scale, sSettings.filter, sSettings.circleIsA,
++                      NUM_SLOTS, sSettings.slot, sSettings.scale, sSettings.look.filter, sSettings.look.motionBlend,
++                      sSettings.look.overlay, sSettings.look.overlayStrength, sSettings.look.colorCorrection,
++                      sSettings.look.saturation, sSettings.look.contrast, sSettings.look.brightness, sSettings.look.volume,
++                      gPspText.instant, gPspText.autoAdvance, gPspText.shortTime, gPspText.shortWords,
++                      gPspText.perWord, gPspText.longTime, gPspText.statsTime,
++                      sAuto.on, sAuto.afterBattle, sAuto.dueMinutes, sAuto.forcedMinutes,
++                      sSettings.circleIsA,
+                       sSettings.frameskip, sSettings.showSpeed, sSettings.turboSpeed, sSettings.trace);
+     PspHw_WriteFile(path, text, length);
+ }
+@@ -571,17 +668,45 @@ enum
+ {
+     ROW_SETTING_SCALE,
+     ROW_SETTING_FILTER,
++    ROW_SETTING_BLEND,
++    ROW_SETTING_OVERLAY,
++    ROW_SETTING_STRENGTH,
++    ROW_SETTING_COLOR,
++    ROW_SETTING_SATURATION,
++    ROW_SETTING_CONTRAST,
++    ROW_SETTING_BRIGHTNESS,
++    ROW_SETTING_VOLUME,
+     ROW_SETTING_BUTTONS,
+     ROW_SETTING_FRAMESKIP,
+     ROW_SETTING_TURBO,
+     ROW_SETTING_SPEED,
++    ROW_TEXT,
++    ROW_AUTOSAVE,
++    ROW_RESET,
+     ROW_BACK,
+     ROW_COUNT,
+ };
+ 
++// The submenu "Text"
++enum
++{
++    TEXT_INSTANT,
++    TEXT_AUTO,
++    TEXT_SHORT,
++    TEXT_SHORT_WORDS,
++    TEXT_PER_WORD,
++    TEXT_LONG,
++    TEXT_STATS,
++    TEXT_BACK,
++    TEXT_COUNT,
++};
++
+ static struct
+ {
+     bool open;
++    bool text;
++    bool autosave;
++    int textRow;
+     int row;
+     bool changed;
+ } sSettingsMenu;
+@@ -590,6 +715,8 @@ static void OpenSettings(void)
+ {
+     sSettingsMenu.open = true;
+     sSettingsMenu.row = 0;
++    sSettingsMenu.text = false;
++    sSettingsMenu.autosave = false;
+     sSettingsMenu.changed = false;
+ }
+ 
+@@ -600,6 +727,34 @@ static void CloseSettings(void)
+         StoreSettings();
+ }
+ 
++static int Step(int value, int delta, int min, int max)
++{
++    value += delta;
++    return value < min ? min : value > max ? max : value;
++}
++
++#include "psp_autosave.inc.c"
++
++static void ResetText(void)
++{
++    static const struct PspTextSettings text = {1, 1, 5, 3, 1, 15, 10};
++
++    gPspText = text;
++}
++
++static void ResetSettings(void)
++{
++    ResetText();
++    static const struct PspHwLook look = {PSP_FILTER_XBRZ, 0, PSP_OVERLAY_LINES, 30, 1, 100, 100, 100, 100};
++
++    sSettings.look = look;
++    sSettings.scale = PSP_SCALE_FIT;
++    sSettings.circleIsA = false;
++    sSettings.frameskip = FRAMESKIP_AUTO;
++    sSettings.turboSpeed = 2;
++    sSettings.showSpeed = false;
++}
++
+ static void ChangeSetting(int row, int delta)
+ {
+     switch (row)
+@@ -608,7 +763,31 @@ static void ChangeSetting(int row, int delta)
+         sSettings.scale = (sSettings.scale + delta + PSP_SCALE_COUNT) % PSP_SCALE_COUNT;
+         break;
+     case ROW_SETTING_FILTER:
+-        sSettings.filter = !sSettings.filter;
++        sSettings.look.filter = (sSettings.look.filter + delta + PSP_FILTER_COUNT) % PSP_FILTER_COUNT;
++        break;
++    case ROW_SETTING_BLEND:
++        sSettings.look.motionBlend = (sSettings.look.motionBlend + delta + 3) % 3;
++        break;
++    case ROW_SETTING_OVERLAY:
++        sSettings.look.overlay = (sSettings.look.overlay + delta + PSP_OVERLAY_COUNT) % PSP_OVERLAY_COUNT;
++        break;
++    case ROW_SETTING_STRENGTH:
++        sSettings.look.overlayStrength = Step(sSettings.look.overlayStrength, delta * 5, 5, 80);
++        break;
++    case ROW_SETTING_COLOR:
++        sSettings.look.colorCorrection = !sSettings.look.colorCorrection;
++        break;
++    case ROW_SETTING_SATURATION:
++        sSettings.look.saturation = Step(sSettings.look.saturation, delta * 5, 0, 200);
++        break;
++    case ROW_SETTING_CONTRAST:
++        sSettings.look.contrast = Step(sSettings.look.contrast, delta * 5, 50, 150);
++        break;
++    case ROW_SETTING_BRIGHTNESS:
++        sSettings.look.brightness = Step(sSettings.look.brightness, delta * 5, 50, 150);
++        break;
++    case ROW_SETTING_VOLUME:
++        sSettings.look.volume = Step(sSettings.look.volume, delta * 5, 0, 100);
+         break;
+     case ROW_SETTING_BUTTONS:
+         sSettings.circleIsA = !sSettings.circleIsA;
+@@ -622,14 +801,132 @@ static void ChangeSetting(int row, int delta)
+     case ROW_SETTING_SPEED:
+         sSettings.showSpeed = !sSettings.showSpeed;
+         break;
++    case ROW_RESET:
++        ResetSettings();
++        break;
+     default:
+         return;
+     }
++    PspHw_SetLook(&sSettings.look);
+     sSettingsMenu.changed = true;
+ }
+ 
++static void UpdateText(u32 pressed)
++{
++    int delta = (pressed & PSP_BTN_LEFT) ? -1 : (pressed & (PSP_BTN_RIGHT | PSP_BTN_CROSS)) ? 1 : 0;
++    int *row = &sSettingsMenu.textRow;
++
++    if (pressed & PSP_BTN_NOTE)
++    {
++        CloseSettings();
++        return;
++    }
++    if ((pressed & (PSP_BTN_CIRCLE | PSP_BTN_TRIANGLE)) || (*row == TEXT_BACK && (pressed & PSP_BTN_CROSS)))
++    {
++        sSettingsMenu.text = false;
++        return;
++    }
++    if (pressed & PSP_BTN_UP)
++        *row = (*row + TEXT_COUNT - 1) % TEXT_COUNT;
++    if (pressed & PSP_BTN_DOWN)
++        *row = (*row + 1) % TEXT_COUNT;
++    if (delta == 0 || *row == TEXT_BACK)
++        return;
++    switch (*row)
++    {
++    case TEXT_INSTANT:
++        gPspText.instant = !gPspText.instant;
++        break;
++    case TEXT_AUTO:
++        gPspText.autoAdvance = !gPspText.autoAdvance;
++        break;
++    case TEXT_SHORT:
++        gPspText.shortTime = Step(gPspText.shortTime, delta, 1, 50);
++        break;
++    case TEXT_SHORT_WORDS:
++        gPspText.shortWords = Step(gPspText.shortWords, delta, 0, 20);
++        break;
++    case TEXT_PER_WORD:
++        gPspText.perWord = Step(gPspText.perWord, delta, 0, 10);
++        break;
++    case TEXT_LONG:
++        gPspText.longTime = Step(gPspText.longTime, delta, 1, 100);
++        break;
++    case TEXT_STATS:
++        gPspText.statsTime = Step(gPspText.statsTime, delta, 1, 100);
++        break;
++    }
++    sSettingsMenu.changed = true;
++}
++
++static void DrawText(void)
++{
++    static const char *const sNames[TEXT_COUNT] = {"Text appears", "Hold A to turn pages", "Short page time",
++                                                   "Short page: up to words", "Extra per word", "Longest time",
++                                                   "Level-up stats page", "Back"};
++    char value[16], text[PSP_TEXT_COLUMNS + 1];
++    int row = 4;
++
++    PspHw_Print(2, 2, COLOR_YELLOW, "TEXT");
++    for (int i = 0; i < TEXT_COUNT; i++, row++)
++    {
++        bool selected = sSettingsMenu.textRow == i;
++        u32 color = selected ? COLOR_WHITE : COLOR_GRAY;
++        int time = i == TEXT_SHORT ? gPspText.shortTime : i == TEXT_PER_WORD ? gPspText.perWord
++                 : i == TEXT_STATS ? gPspText.statsTime : gPspText.longTime;
++
++        value[0] = '\0';
++        if (i == TEXT_INSTANT)
++            snprintf(value, sizeof(value), "%s", gPspText.instant ? "At once" : "As the game");
++        else if (i == TEXT_AUTO)
++            snprintf(value, sizeof(value), "%s", gPspText.autoAdvance ? "On" : "Off");
++        else if (i == TEXT_SHORT_WORDS)
++            snprintf(value, sizeof(value), "%d", gPspText.shortWords);
++        else if (i != TEXT_BACK)
++            snprintf(value, sizeof(value), "%d.%d s", time / 10, time % 10);
++        else
++            row++;
++        PspHw_Print(2, row, COLOR_WHITE, selected ? ">" : " ");
++        PspHw_Print(4, row, color, sNames[i]);
++        if (value[0] != '\0')
++        {
++            snprintf(text, sizeof(text), "< %s >", value);
++            PspHw_Print(29, row, color, text);
++        }
++    }
++    PspHw_Print(2, 30, COLOR_GRAY, "Left and Right: change   Circle: back");
++}
++
+ static void UpdateSettings(u32 pressed)
+ {
++    if (sSettingsMenu.text)
++    {
++        UpdateText(pressed);
++        return;
++    }
++    if (sSettingsMenu.autosave)
++    {
++        bool close, changed = false;
++
++        sSettingsMenu.autosave = UpdateAuto(pressed, &close, &changed);
++        sSettingsMenu.changed |= changed;
++        if (close)
++            CloseSettings();
++        return;
++    }
++    if (sSettingsMenu.row == ROW_AUTOSAVE && (pressed & (PSP_BTN_CROSS | PSP_BTN_RIGHT)))
++    {
++        sSettingsMenu.autosave = true;
++        sAutoMenu.row = 0;
++        sAutoMenu.restoring = false;
++        return;
++    }
++    if (sSettingsMenu.row == ROW_TEXT && (pressed & (PSP_BTN_CROSS | PSP_BTN_RIGHT)))
++    {
++        sSettingsMenu.text = true;
++        sSettingsMenu.textRow = 0;
++        return;
++    }
+     if (pressed & (PSP_BTN_NOTE | PSP_BTN_CIRCLE | PSP_BTN_TRIANGLE))
+     {
+         CloseSettings();
+@@ -639,9 +936,9 @@ static void UpdateSettings(u32 pressed)
+         sSettingsMenu.row = (sSettingsMenu.row + ROW_COUNT - 1) % ROW_COUNT;
+     if (pressed & PSP_BTN_DOWN)
+         sSettingsMenu.row = (sSettingsMenu.row + 1) % ROW_COUNT;
+-    if (pressed & PSP_BTN_LEFT)
++    if ((pressed & PSP_BTN_LEFT) && sSettingsMenu.row != ROW_RESET)
+         ChangeSetting(sSettingsMenu.row, -1);
+-    if (pressed & PSP_BTN_RIGHT)
++    if ((pressed & PSP_BTN_RIGHT) && sSettingsMenu.row != ROW_RESET)
+         ChangeSetting(sSettingsMenu.row, 1);
+     if (pressed & PSP_BTN_CROSS)
+     {
+@@ -656,9 +953,23 @@ static void DrawSettings(void)
+ {
+     static const char *const sScaleNames[] = {"Fit", "Stretch", "2x (cropped)", "Original size"};
+     static const char *const sFrameskipNames[] = {"Auto", "Off"};
++    static const char *const sFilterNames[] = {"Raw pixels", "Smooth", "xBRZ"};
++    static const char *const sBlendNames[] = {"Off", "Light", "Strong"};
++    static const char *const sOverlayNames[] = {"Off", "Scanlines", "LCD grid"};
++    char number[8];
+     char text[PSP_TEXT_COLUMNS + 1];
+     int row = 2;
+ 
++    if (sSettingsMenu.text)
++    {
++        DrawText();
++        return;
++    }
++    if (sSettingsMenu.autosave)
++    {
++        DrawAuto();
++        return;
++    }
+     PspHw_Print(2, row, COLOR_YELLOW, "POKEMON FIRERED PSP SETTINGS");
+     row += 2;
+     for (int i = 0; i < ROW_COUNT; i++, row++)
+@@ -674,8 +985,45 @@ static void DrawSettings(void)
+             value = sScaleNames[sSettings.scale];
+             break;
+         case ROW_SETTING_FILTER:
+-            name = "Smoothing";
+-            value = sSettings.filter ? "On" : "Off";
++            name = "Filter";
++            value = sFilterNames[sSettings.look.filter];
++            break;
++        case ROW_SETTING_BLEND:
++            name = "Motion blend";
++            value = sBlendNames[sSettings.look.motionBlend];
++            break;
++        case ROW_SETTING_OVERLAY:
++            name = "Overlay";
++            value = sOverlayNames[sSettings.look.overlay];
++            break;
++        case ROW_SETTING_COLOR:
++            name = "Colour correction";
++            value = sSettings.look.colorCorrection ? "On" : "Off";
++            break;
++        case ROW_SETTING_STRENGTH:
++            name = "Overlay strength";
++            snprintf(number, sizeof(number), "%d", sSettings.look.overlayStrength);
++            value = number;
++            break;
++        case ROW_SETTING_SATURATION:
++            name = "Saturation";
++            snprintf(number, sizeof(number), "%d", sSettings.look.saturation);
++            value = number;
++            break;
++        case ROW_SETTING_CONTRAST:
++            name = "Contrast";
++            snprintf(number, sizeof(number), "%d", sSettings.look.contrast);
++            value = number;
++            break;
++        case ROW_SETTING_BRIGHTNESS:
++            name = "Brightness";
++            snprintf(number, sizeof(number), "%d", sSettings.look.brightness);
++            value = number;
++            break;
++        case ROW_SETTING_VOLUME:
++            name = "Volume";
++            snprintf(number, sizeof(number), "%d", sSettings.look.volume);
++            value = number;
+             break;
+         case ROW_SETTING_BUTTONS:
+             name = "A and B buttons";
+@@ -693,8 +1041,16 @@ static void DrawSettings(void)
+             name = "Show speed";
+             value = sSettings.showSpeed ? "On" : "Off";
+             break;
++        case ROW_TEXT:
++            name = "Text...";
++            break;
++        case ROW_AUTOSAVE:
++            name = "Autosave...";
++            break;
++        case ROW_RESET:
++            name = "Reset all";
++            break;
+         case ROW_BACK:
+-            row++;
+             name = "Back to the game";
+             break;
+         }
+@@ -1662,6 +2018,7 @@ int main(int argc, char **argv)
+     snprintf(path, sizeof(path), "%ssaves", sBaseDir);
+     PspHw_MakeDir(path);
+     LoadSettings();
++    PspHw_SetLook(&sSettings.look);
+     if (sSettings.trace)
+     {
+         snprintf(path, sizeof(path), "%strace.bin", sBaseDir);
+@@ -1763,6 +2120,8 @@ int main(int argc, char **argv)
+ #endif
+         sKeys = menuWasOpen ? 0 : MapButtons(buttons & ~sMaskedButtons);
+ 
++        if (!menuWasOpen && !sSavesShown)
++            CheckAutosave((pressed & PSP_BTN_START) != 0);
+ #ifdef CGB_BENCH
+         if (sTotalFrames == 3500)
+         {
+@@ -1844,6 +2203,7 @@ int main(int argc, char **argv)
+         {
+             SwitchSlotIfPending();
+             ENTER_VBLANK();
++            PspText_Frame();
+             framesRun++;
+             speedFrames++;
+             timeStart = PspHw_Microseconds();
+@@ -1876,6 +2236,7 @@ int main(int argc, char **argv)
+ #endif
+                 image = image == images[0] ? images[1] : images[0];
+                 DrawFrame(image);
++                PspHw_SetScroll(REG_BG1HOFS, REG_BG1VOFS);
+                 speedDrawn++;
+ #ifdef PSP_TEST
+                 {
+@@ -1952,11 +2313,11 @@ int main(int argc, char **argv)
+             // Its picture may still be on its way to the screen from last time
+             PspHw_FinishPresent();
+             DrawSavesScreen();
+-            PspHw_DrawGame(sSavesImage, RENDER_WIDTH, RENDER_STRIDE, sSettings.scale, sSettings.filter, sSavesFade * 255 / 16, false, 0);
++            PspHw_DrawGame(sSavesImage, RENDER_WIDTH, RENDER_STRIDE, sSettings.scale, false, sSavesFade * 255 / 16, false, 0);
+         }
+         else
+         {
+-            PspHw_DrawGame(image, RENDER_WIDTH, RENDER_STRIDE, sSettings.scale, sSettings.filter,
++            PspHw_DrawGame(image, RENDER_WIDTH, RENDER_STRIDE, sSettings.scale, !sSettingsMenu.open,
+                            sSettingsMenu.open ? 0xE0 : sSavesFade * 255 / 16, gWideViewZoom, DrawFrameFade());
+             if (sSettingsMenu.open)
+                 DrawSettings();
+diff --git a/src/platform/psp_autosave.inc.c b/src/platform/psp_autosave.inc.c
+new file mode 100644
+index 000000000..c4c85e8a9
+--- /dev/null
++++ b/src/platform/psp_autosave.inc.c
+@@ -0,0 +1,311 @@
++// Autosave, part of psp.c. It saves into the file being played, like the start
++// menu does, and keeps the last ten as saves/slotN.auto0-9.sav. Every manual
++// save is kept too, as saves/slotN.manual.sav. The settings menu restores them.
++
++#define AUTO_KEPT 10
++
++static u64 sLastSaveTime;
++static bool sBattled, sIndoors, sKnowIndoors;
++
++static void KeptPath(int which, char *path, size_t size)
++{
++    // 0 is the manual save, 1 to AUTO_KEPT the autosaves
++    if (which == 0)
++        snprintf(path, size, "%ssaves/slot%d.manual.sav", sBaseDir, sSettings.slot);
++    else
++        snprintf(path, size, "%ssaves/slot%d.auto%d.sav", sBaseDir, sSettings.slot, which - 1);
++}
++
++// The start menu's save has just been written
++void Platform_ManualSaveDone(void)
++{
++    char path[300];
++
++    KeptPath(0, path, sizeof(path));
++    PspHw_WriteFileSafely(path, FLASH_BASE, SAVE_SIZE);
++    sLastSaveTime = PspHw_Microseconds();
++}
++
++static void Autosave(void)
++{
++    char path[300], oldest[300] = "";
++    u64 oldestTime = 0;
++
++    // The oldest of the ten, or one that isn't there yet
++    for (int i = 1; i <= AUTO_KEPT; i++)
++    {
++        u64 time;
++
++        KeptPath(i, path, sizeof(path));
++        time = PspHw_FileTime(path);
++        if (oldest[0] == '\0' || time < oldestTime)
++        {
++            oldestTime = time;
++            strcpy(oldest, path);
++        }
++    }
++    SaveMapView();
++    SaveQuestLogData();
++    if (TrySavingData(SAVE_NORMAL) != SAVE_STATUS_OK)
++        return;
++    PspHw_WriteFile(oldest, FLASH_BASE, SAVE_SIZE);
++    sLastSaveTime = PspHw_Microseconds();
++    ShowStatus("Autosaved");
++}
++
++// The player walks about freely: no battle, script, menu, fade or link, and
++// the adventure has been saved by hand before
++static bool CanAutosave(void)
++{
++    static struct SaveFileInfo info;
++
++    if (gMain.callback1 != CB1_Overworld || !PspOverworldShown() || gMain.inBattle
++     || ScriptContext_IsEnabled() || ArePlayerFieldControlsLocked() || gPaletteFade.active
++     || gQuestLogState != 0 || gReceivedRemoteLinkPlayers || gDifferentSaveFile
++     || gPlayerAvatar.tileTransitionState == T_TILE_TRANSITION)
++        return false;
++    ReadSaveInfo(FLASH_BASE, &info);
++    return info.hasGame;
++}
++
++// Between two of the game's frames
++static void CheckAutosave(bool startPressed)
++{
++    u64 elapsed;
++    bool indoors, changed, due, forced, wanted;
++
++    if (gMain.inBattle)
++        sBattled = true;
++    if (!sAuto.on)
++    {
++        sBattled = false;
++        return;
++    }
++    elapsed = PspHw_Microseconds() - sLastSaveTime;
++    due = elapsed >= (u64)sAuto.dueMinutes * 60000000;
++    forced = elapsed >= (u64)sAuto.forcedMinutes * 60000000;
++    indoors = gMapHeader.mapType == MAP_TYPE_INDOOR;
++    changed = sKnowIndoors && indoors != sIndoors;
++    wanted = (sBattled && sAuto.afterBattle) || forced || (due && (changed || startPressed));
++    // Reading the save to see if there is one only when a save is wanted, or
++    // a building was entered or left
++    if (!wanted && !changed && !sBattled && sKnowIndoors)
++        return;
++    if (!CanAutosave())
++        return;
++    sIndoors = indoors;
++    sKnowIndoors = true;
++    sBattled = false;
++    if (wanted)
++        Autosave();
++}
++
++// The submenu "Autosave" and the list of saves to restore
++enum
++{
++    AUTO_ON,
++    AUTO_BATTLE,
++    AUTO_DUE,
++    AUTO_FORCED,
++    AUTO_RESTORE,
++    AUTO_BACK,
++    AUTO_COUNT,
++};
++
++static struct
++{
++    int row;
++    bool restoring, confirm;
++    int count, chosen;
++    struct { int which; u64 time; struct SaveFileInfo info; } list[AUTO_KEPT + 1];
++} sAutoMenu;
++
++// Newest first
++static void ListKept(void)
++{
++    static u8 buffer[SAVE_SIZE];
++    char path[300];
++
++    sAutoMenu.count = 0;
++    sAutoMenu.chosen = 0;
++    for (int i = 0; i <= AUTO_KEPT; i++)
++    {
++        struct SaveFileInfo info;
++        u64 time;
++        int at;
++
++        KeptPath(i, path, sizeof(path));
++        time = PspHw_FileTime(path);
++        if (time == 0 || PspHw_ReadFile(path, buffer, SAVE_SIZE) != SAVE_SIZE)
++            continue;
++        memset(&info, 0, sizeof(info));
++        ReadSaveInfo(buffer, &info);
++        if (!info.hasGame)
++            continue;
++        for (at = sAutoMenu.count; at > 0 && sAutoMenu.list[at - 1].time < time; at--)
++            sAutoMenu.list[at] = sAutoMenu.list[at - 1];
++        sAutoMenu.list[at].which = i;
++        sAutoMenu.list[at].time = time;
++        sAutoMenu.list[at].info = info;
++        sAutoMenu.count++;
++    }
++}
++
++// The file as it is goes to slotN.before-restore.sav, the chosen save takes its
++// place, and the game starts again with it
++static bool Restore(int which)
++{
++    static u8 buffer[SAVE_SIZE];
++    char path[300];
++
++    KeptPath(which, path, sizeof(path));
++    if (PspHw_ReadFile(path, buffer, SAVE_SIZE) != SAVE_SIZE)
++        return false;
++    snprintf(path, sizeof(path), "%ssaves/slot%d.before-restore.sav", sBaseDir, sSettings.slot);
++    if (!PspHw_WriteFileSafely(path, FLASH_BASE, SAVE_SIZE))
++        return false;
++    SlotPath(sSettings.slot, path, sizeof(path));
++    if (!PspHw_WriteFileSafely(path, buffer, SAVE_SIZE))
++        return false;
++    sPendingSlot = sSettings.slot;
++    sLastSaveTime = PspHw_Microseconds();
++    sKnowIndoors = sBattled = false;
++    return true;
++}
++
++// false: back to the settings' first page. close: out of the menu altogether
++static bool UpdateAuto(u32 pressed, bool *close, bool *changed)
++{
++    int delta = (pressed & PSP_BTN_LEFT) ? -1 : (pressed & (PSP_BTN_RIGHT | PSP_BTN_CROSS)) ? 1 : 0;
++
++    *close = (pressed & PSP_BTN_NOTE) != 0;
++    if (*close)
++        return true;
++    if (sAutoMenu.restoring)
++    {
++        if (pressed & (PSP_BTN_CIRCLE | PSP_BTN_TRIANGLE))
++        {
++            if (sAutoMenu.confirm)
++                sAutoMenu.confirm = false;
++            else
++                sAutoMenu.restoring = false;
++        }
++        else if (sAutoMenu.count != 0 && (pressed & (PSP_BTN_UP | PSP_BTN_DOWN)))
++        {
++            sAutoMenu.confirm = false;
++            sAutoMenu.chosen = (sAutoMenu.chosen + ((pressed & PSP_BTN_UP) ? sAutoMenu.count - 1 : 1)) % sAutoMenu.count;
++        }
++        else if (sAutoMenu.count != 0 && (pressed & PSP_BTN_CROSS))
++        {
++            if (!sAutoMenu.confirm)
++                sAutoMenu.confirm = true;
++            else if (Restore(sAutoMenu.list[sAutoMenu.chosen].which))
++                *close = true;
++            else
++            {
++                ShowStatus("That save couldn't be restored.");
++                sAutoMenu.confirm = false;
++            }
++        }
++        return true;
++    }
++    if ((pressed & (PSP_BTN_CIRCLE | PSP_BTN_TRIANGLE)) || (sAutoMenu.row == AUTO_BACK && (pressed & PSP_BTN_CROSS)))
++        return false;
++    if (pressed & PSP_BTN_UP)
++        sAutoMenu.row = (sAutoMenu.row + AUTO_COUNT - 1) % AUTO_COUNT;
++    if (pressed & PSP_BTN_DOWN)
++        sAutoMenu.row = (sAutoMenu.row + 1) % AUTO_COUNT;
++    if (delta == 0)
++        return true;
++    switch (sAutoMenu.row)
++    {
++    case AUTO_ON:
++        sAuto.on = !sAuto.on;
++        sLastSaveTime = PspHw_Microseconds();
++        sKnowIndoors = false;
++        break;
++    case AUTO_BATTLE:
++        sAuto.afterBattle = !sAuto.afterBattle;
++        break;
++    case AUTO_DUE:
++        sAuto.dueMinutes = Step(sAuto.dueMinutes, delta, 1, 60);
++        break;
++    case AUTO_FORCED:
++        sAuto.forcedMinutes = Step(sAuto.forcedMinutes, delta, 1, 120);
++        break;
++    case AUTO_RESTORE:
++        if (pressed & PSP_BTN_CROSS)
++        {
++            ListKept();
++            sAutoMenu.restoring = true;
++            sAutoMenu.confirm = false;
++        }
++        return true;
++    default:
++        return true;
++    }
++    *changed = true;
++    return true;
++}
++
++static void DrawAuto(void)
++{
++    static const char *const sNames[AUTO_COUNT] = {"Autosave", "Save after a battle", "Due after", "Forced after",
++                                                   "Restore a save...", "Back"};
++    char value[16], text[PSP_TEXT_COLUMNS + 1];
++    int row = 4;
++
++    if (sAutoMenu.restoring)
++    {
++        PspHw_Print(2, 2, COLOR_YELLOW, "RESTORE A SAVE");
++        for (int i = 0; i < sAutoMenu.count; i++, row++)
++        {
++            const struct SaveFileInfo *info = &sAutoMenu.list[i].info;
++            u64 time = sAutoMenu.list[i].time;
++            bool selected = sAutoMenu.chosen == i;
++
++            // The date is packed as PspHw_FileTime packs it
++            snprintf(text, sizeof(text), "%-8s %02u.%02u. %02u:%02u   played %u:%02u   badges %u",
++                     sAutoMenu.list[i].which == 0 ? "Manual" : "Auto", (unsigned)(time / 1000000 % 100),
++                     (unsigned)(time / 100000000 % 100), (unsigned)(time / 10000 % 100), (unsigned)(time / 100 % 100),
++                     info->hours, info->minutes, info->badges);
++            PspHw_Print(2, row, COLOR_WHITE, selected ? ">" : " ");
++            PspHw_Print(4, row, selected ? COLOR_WHITE : COLOR_GRAY, text);
++        }
++        if (sAutoMenu.count == 0)
++            PspHw_Print(4, row, COLOR_GRAY, "Nothing saved yet.");
++        if (sAutoMenu.confirm)
++        {
++            PspHw_Print(2, 27, COLOR_YELLOW, "Press Cross again to restore. The game restarts, and");
++            PspHw_Print(2, 28, COLOR_YELLOW, "what wasn't saved is lost.");
++        }
++        PspHw_Print(2, 30, COLOR_GRAY, "Cross: restore   Circle: back");
++        return;
++    }
++    PspHw_Print(2, 2, COLOR_YELLOW, "AUTOSAVE");
++    for (int i = 0; i < AUTO_COUNT; i++, row++)
++    {
++        bool selected = sAutoMenu.row == i;
++
++        value[0] = '\0';
++        if (i == AUTO_ON)
++            snprintf(value, sizeof(value), "%s", sAuto.on ? "On" : "Off");
++        else if (i == AUTO_BATTLE)
++            snprintf(value, sizeof(value), "%s", sAuto.afterBattle ? "On" : "Off");
++        else if (i == AUTO_DUE || i == AUTO_FORCED)
++            snprintf(value, sizeof(value), "%d min", i == AUTO_DUE ? sAuto.dueMinutes : sAuto.forcedMinutes);
++        else if (i == AUTO_BACK)
++            row++;
++        PspHw_Print(2, row, COLOR_WHITE, selected ? ">" : " ");
++        PspHw_Print(4, row, selected ? COLOR_WHITE : COLOR_GRAY, sNames[i]);
++        if (value[0] != '\0')
++        {
++            snprintf(text, sizeof(text), "< %s >", value);
++            PspHw_Print(29, row, selected ? COLOR_WHITE : COLOR_GRAY, text);
++        }
++    }
++    PspHw_Print(2, 24, COLOR_GRAY, "Due: saves when you next enter or leave a building,");
++    PspHw_Print(2, 25, COLOR_GRAY, "or open the START menu.");
++    PspHw_Print(2, 26, COLOR_GRAY, "Forced: saves as soon as you can walk freely.");
++    PspHw_Print(2, 30, COLOR_GRAY, "Left and Right: change   Circle: back");
++}
+diff --git a/src/platform/psp_hw.c b/src/platform/psp_hw.c
+index 5bd300639..f71afb81a 100644
+--- a/src/platform/psp_hw.c
++++ b/src/platform/psp_hw.c
+@@ -1,6 +1,7 @@
+ #if defined(PORTABLE) && defined(__PSP__)
+ // The PSP's side of the port: video with the GU, sound, the buttons, files and
+ // the clock. Nothing here includes the game's headers (see psp_hw.h).
++#include <math.h>
+ #include <stdio.h>
+ #include <string.h>
+ #include <pspkernel.h>
+@@ -15,11 +16,13 @@
+ #include <pspsdk.h>
+ 
+ #include "platform/psp_hw.h"
++#include "platform/psp_xbrz.h"
+ 
+ PSP_MODULE_INFO("Pokemon FireRed PSP", PSP_MODULE_USER, 1, 0);
+ PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
+-// Everything but 1 MB for the system's threads and their stacks
+-PSP_HEAP_SIZE_KB(-1024);
++// Everything but 4 MB, which is left for plugins like a HOME menu replacement
++// (not confirmed to be what froze), and for the system's threads and stacks
++PSP_HEAP_SIZE_KB(-4096);
+ // pret's code has some big local arrays
+ PSP_MAIN_THREAD_STACK_SIZE_KB(512);
+ 
+@@ -37,6 +40,12 @@ static unsigned int __attribute__((aligned(64))) sDisplayList[64 * 1024];
+ // waits for the refresh to draw the next frame (see PspHw_Present)
+ #define NUM_FRAME_BUFFERS 3
+ static int sDrawIndex;
++static struct PspHwLook sLook;
++static bool sXbrzReady;
++static int sScrollX, sScrollY;
++// Every GBA colour as the colour correction shows it
++static uint16_t sColors[0x8000];
++static int sColorsFor[4] = {-1, -1, -1, -1};
+ // Where the GU is drawing, as an offset into VRAM
+ static void *sDrawBuffer;
+ 
+@@ -130,6 +139,8 @@ void PspHw_Init(void)
+     sDrawIndex = 2;   // buffer 1 is on the screen after sceGuDisplay
+     sDrawBuffer = (void *)(uintptr_t)(sDrawIndex * FRAME_SIZE);
+ 
++    sXbrzReady = Xbrz_Init();
++
+     pspDebugScreenInitEx((void *)(0x44000000 + (uintptr_t)sDrawBuffer), PSP_DISPLAY_PIXEL_FORMAT_8888, 0);
+     pspDebugScreenEnableBackColor(0);
+ }
+@@ -322,6 +333,143 @@ uint64_t PspHw_Microseconds(void)
+     return sceKernelGetSystemTimeWide();
+ }
+ 
++// Like the Minish Cap port: 100 % is tuned by eye on a PSP-3000
++static void MakeColors(void)
++{
++    static float light[32];
++    static uint8_t level[1024];
++    float saturation = sLook.saturation * 0.0095f;
++    float contrast = sLook.contrast * 0.0105f;
++    float brightness = sLook.brightness * 0.0080f;
++
++    for (int i = 0; i < 32; i++)
++        light[i] = powf(i / 31.0f, 2.2f);
++    for (int i = 0; i < 1024; i++)
++    {
++        float v = powf(i / 1023.0f, 1.0f / 2.2f);
++
++        v = (v - 0.5f) * contrast + 0.5f;
++        v = v <= 0.0f ? 0.0f : powf(v, 1.0f / brightness);
++        v = v * 31.0f + 0.5f;
++        level[i] = v > 31.0f ? 31 : (int)v;
++    }
++    for (unsigned int c = 0; c < 0x8000; c++)
++    {
++        float in[3] = {light[c & 31], light[(c >> 5) & 31], light[c >> 10]};
++        float grey = 0.2126f * in[0] + 0.7152f * in[1] + 0.0722f * in[2];
++        unsigned int out = 0;
++
++        for (int k = 0; k < 3; k++)
++        {
++            float v = grey + (in[k] - grey) * saturation;
++
++            v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
++            out |= (unsigned int)level[(int)(v * 1023.0f)] << (k * 5);
++        }
++        sColors[c] = out;
++    }
++}
++
++void PspHw_SetLook(const struct PspHwLook *look)
++{
++    sLook = *look;
++    if (sLook.colorCorrection
++            && (sColorsFor[0] != 1 || sColorsFor[1] != look->saturation || sColorsFor[2] != look->contrast
++                || sColorsFor[3] != look->brightness))
++    {
++        MakeColors();
++        sColorsFor[0] = 1;
++        sColorsFor[1] = look->saturation;
++        sColorsFor[2] = look->contrast;
++        sColorsFor[3] = look->brightness;
++    }
++}
++
++void PspHw_SetScroll(int x, int y)
++{
++    sScrollX = x;
++    sScrollY = y;
++}
++
++// Motion blend and colour correction, pixel by pixel, from image to out,
++// whose rows are outStride apart and wrap around at (x0, y0) as xBRZ wants
++static void Develop(const uint16_t *image, int width, int stride, bool blend, uint16_t *out, int outStride, int x0, int y0)
++{
++    static uint16_t previous[512 * GBA_HEIGHT];
++    static bool havePrevious;
++    int mix = blend ? sLook.motionBlend : 0;
++
++    for (int y = 0; y < GBA_HEIGHT; y++)
++    {
++        const uint16_t *in = image + y * stride;
++        uint16_t *old = previous + y * 512;
++        uint16_t *row = out + ((y0 + y) & (XBRZ_IN_ROWS - 1)) * outStride;
++
++        for (int x = 0; x < width; x++)
++        {
++            unsigned int c = in[x] & 0x7FFF;
++
++            if (mix)
++            {
++                unsigned int a = c, b = havePrevious ? old[x] : c;
++
++                old[x] = a;
++                c = (a & b) + (((a ^ b) & 0x7BDE) >> 1);      // half each
++                if (mix == 1)
++                    c = (a & c) + (((a ^ c) & 0x7BDE) >> 1);  // a quarter of the old one
++            }
++            if (sLook.colorCorrection)
++                c = sColors[c];
++            row[(x0 + x) & (XBRZ_IN_STRIDE - 1)] = c;
++        }
++    }
++    havePrevious = mix != 0;
++}
++
++// The xBRZ result (twice the size, wrapping around) to the screen: the part
++// from (u0, v0) to (u1, v1) of the picture, in columns cut where it wraps
++static void DrawXbrz(const uint16_t *pixels, int u0, int v0, int u1, int v1, int x, int y, int w, int h)
++{
++    struct { float u, v, x, y, z; } *v;
++    float scale = (u1 - u0) * 2.0f / w;
++    float left = (float)(((sScrollX & (XBRZ_IN_STRIDE - 1)) + u0) * 2);
++    float top = (float)(((sScrollY & (XBRZ_IN_ROWS - 1)) + v0) * 2);
++    int wrap;
++
++    if (left >= XBRZ_OUT_STRIDE)
++        left -= XBRZ_OUT_STRIDE;
++    wrap = (int)((XBRZ_OUT_STRIDE - left) / scale + 0.999f);
++    sceGuTexMode(GU_PSM_5551, 0, 0, 0);
++    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
++    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
++    sceGuTexWrap(GU_CLAMP, GU_REPEAT);
++    for (int a = 0, b; a < w; a = b)
++    {
++        float from;
++        int base;
++
++        b = a + 60 > w ? w : a + 60;
++        if (a < wrap && b > wrap)
++            b = wrap;
++        from = left + a * scale - (a >= wrap ? XBRZ_OUT_STRIDE : 0);
++        base = from < 8 ? 0 : ((int)from - 1) & ~7;
++        sceGuTexImage(0, 512, 512, XBRZ_OUT_STRIDE, pixels + base);
++        sceGuTexFlush();
++        v = sceGuGetMemory(2 * sizeof(*v));
++        v[0].u = from - base;
++        v[0].v = top;
++        v[0].x = x + a;
++        v[0].y = y;
++        v[1].u = from - base + (b - a) * scale;
++        v[1].v = top + (v1 - v0) * 2;
++        v[1].x = x + b;
++        v[1].y = y + h;
++        v[0].z = v[1].z = 0;
++        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 2, NULL, v);
++    }
++    sceGuTexWrap(GU_CLAMP, GU_CLAMP);
++}
++
+ struct TexVertex
+ {
+     unsigned short u, v;
+@@ -346,7 +494,7 @@ unsigned int gPresentProfile[3];
+ 
+ void PspHw_FinishPresent(void);
+ 
+-void PspHw_DrawGame(const uint16_t *image, int width, int stride, int scale, bool filter, int dim, bool zoom, unsigned int fade)
++void PspHw_DrawGame(const uint16_t *image, int width, int stride, int scale, bool blend, int dim, bool zoom, unsigned int fade)
+ {
+     PspHw_FinishPresent();
+ #ifdef PSP_PROFILE
+@@ -396,7 +544,41 @@ void PspHw_DrawGame(const uint16_t *image, int width, int stride, int scale, boo
+     x = (SCREEN_WIDTH - w) / 2;
+     y = (SCREEN_HEIGHT - h) / 2;
+ 
+-    sceKernelDcacheWritebackRange(image, stride * GBA_HEIGHT * 2);
++    const uint16_t *shown = image;
++    const uint16_t *filtered = NULL;
++
++    if (sLook.filter == PSP_FILTER_XBRZ && sXbrzReady && scale != PSP_SCALE_1X)
++    {
++        Develop(image, width, stride, blend, Xbrz_Input(), XBRZ_IN_STRIDE, sScrollX & (XBRZ_IN_STRIDE - 1),
++                sScrollY & (XBRZ_IN_ROWS - 1));
++        filtered = Xbrz_Run(width, GBA_HEIGHT, sScrollX, sScrollY, 5000);
++        sceKernelDcacheWritebackAll();
++    }
++    else
++    {
++        if (sLook.colorCorrection || (blend && sLook.motionBlend))
++        {
++            static uint16_t __attribute__((aligned(16))) developed[2][512 * GBA_HEIGHT];
++            static int which;
++
++            which ^= 1;
++            Develop(image, width, stride, blend, developed[which], stride, 0, 0);
++            shown = developed[which];
++        }
++        sceKernelDcacheWritebackRange(shown, stride * GBA_HEIGHT * 2);
++    }
++    // The frame must not be drawn into the buffer the screen is still showing
++    // (it is, when two frames were given within one refresh): that tears
++    for (int i = 0; i < 3; i++)
++    {
++        void *top = NULL;
++        int bufferWidth, format;
++
++        sceDisplayGetFrameBuf(&top, &bufferWidth, &format, PSP_DISPLAY_SETBUF_IMMEDIATE);
++        if (((uintptr_t)top & 0x1FFFFF) != (uintptr_t)sDrawBuffer)
++            break;
++        sceDisplayWaitVblankStart();
++    }
+ #ifdef PSP_PROFILE
+     gPresentProfile[0] += sceKernelGetSystemTimeLow() - profStart;
+     profStart = sceKernelGetSystemTimeLow();
+@@ -408,39 +590,75 @@ void PspHw_DrawGame(const uint16_t *image, int width, int stride, int scale, boo
+     sceGuClear(GU_COLOR_BUFFER_BIT);
+ 
+     sceGuEnable(GU_TEXTURE_2D);
+-    sceGuTexMode(GU_PSM_5551, 0, 0, 0);
+-    // A texture as wide as a power of 2 that holds the image's rows
+-    sceGuTexImage(0, stride > 256 ? 512 : 256, 256, stride, image);
+-    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+-    sceGuTexFilter(filter ? GU_LINEAR : GU_NEAREST, filter ? GU_LINEAR : GU_NEAREST);
+-    sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+-    sceGuTexFlush();
+-
+-    // In strips 32 texels wide, which the texture cache handles best
++    if (filtered != NULL)
++    {
++        DrawXbrz(filtered, u0, v0, u1, v1, x, y, w, h);
++    }
++    else
+     {
+-        int strips = (u1 - u0 + 31) / 32;
++        sceGuTexMode(GU_PSM_5551, 0, 0, 0);
++        // A texture as wide as a power of 2 that holds the image's rows
++        sceGuTexImage(0, stride > 256 ? 512 : 256, 256, stride, shown);
++        sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
++        {
++            int filter = sLook.filter == PSP_FILTER_SMOOTH && scale != PSP_SCALE_1X ? GU_LINEAR : GU_NEAREST;
+ 
+-        verts = sceGuGetMemory(strips * 2 * sizeof(struct TexVertex));
+-        for (int i = 0; i < strips; i++)
++            sceGuTexFilter(filter, filter);
++        }
++        sceGuTexWrap(GU_CLAMP, GU_CLAMP);
++        sceGuTexFlush();
++
++        // In strips 32 texels wide, which the texture cache handles best
+         {
+-            int su0 = u0 + i * 32;
+-            int su1 = su0 + 32 > u1 ? u1 : su0 + 32;
+-
+-            verts[i * 2].u = su0;
+-            verts[i * 2].v = v0;
+-            verts[i * 2].x = x + (su0 - u0) * w / (u1 - u0);
+-            verts[i * 2].y = y;
+-            verts[i * 2].z = 0;
+-            verts[i * 2 + 1].u = su1;
+-            verts[i * 2 + 1].v = v1;
+-            verts[i * 2 + 1].x = x + (su1 - u0) * w / (u1 - u0);
+-            verts[i * 2 + 1].y = y + h;
+-            verts[i * 2 + 1].z = 0;
++            int strips = (u1 - u0 + 31) / 32;
++
++            verts = sceGuGetMemory(strips * 2 * sizeof(struct TexVertex));
++            for (int i = 0; i < strips; i++)
++            {
++                int su0 = u0 + i * 32;
++                int su1 = su0 + 32 > u1 ? u1 : su0 + 32;
++
++                verts[i * 2].u = su0;
++                verts[i * 2].v = v0;
++                verts[i * 2].x = x + (su0 - u0) * w / (u1 - u0);
++                verts[i * 2].y = y;
++                verts[i * 2].z = 0;
++                verts[i * 2 + 1].u = su1;
++                verts[i * 2 + 1].v = v1;
++                verts[i * 2 + 1].x = x + (su1 - u0) * w / (u1 - u0);
++                verts[i * 2 + 1].y = y + h;
++                verts[i * 2 + 1].z = 0;
++            }
++            sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, strips * 2, NULL, verts);
+         }
+-        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, strips * 2, NULL, verts);
+     }
+     sceGuDisable(GU_TEXTURE_2D);
+ 
++    // Scanlines or the LCD grid: dark lines on every 2nd PSP row (and column)
++    if (sLook.overlay != PSP_OVERLAY_OFF)
++    {
++        int rows = h / 2, columns = sLook.overlay == PSP_OVERLAY_GRID ? w / 2 : 0;
++        struct ColorVertex *lines = sceGuGetMemory((rows + columns) * 2 * sizeof(struct ColorVertex));
++        unsigned int color = (unsigned int)(sLook.overlayStrength * 255 / 100) << 24;
++
++        for (int i = 0; i < rows + columns; i++)
++        {
++            struct ColorVertex *line = &lines[i * 2];
++            bool row = i < rows;
++
++            line[0].color = line[1].color = color;
++            line[0].x = row ? x : x + (i - rows) * 2 + 1;
++            line[0].y = row ? y + i * 2 + 1 : y;
++            line[1].x = row ? x + w : line[0].x + 1;
++            line[1].y = row ? line[0].y + 1 : y + h;
++            line[0].z = line[1].z = 0;
++        }
++        sceGuEnable(GU_BLEND);
++        sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
++        sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, (rows + columns) * 2, NULL, lines);
++        sceGuDisable(GU_BLEND);
++    }
++
+     // The game's fade over the whole frame (see DrawFrameFade): black or
+     // white over the picture, as strong as the fade
+     if ((fade & 0xFF) != 0)
+@@ -645,7 +863,8 @@ static int AudioThread(SceSize args, void *argp)
+             }
+         }
+         sRingRead = read;
+-        sceAudioOutputPannedBlocking(sAudioChannel, PSP_AUDIO_VOLUME_MAX, PSP_AUDIO_VOLUME_MAX, out[buffer]);
++        sceAudioOutputPannedBlocking(sAudioChannel, PSP_AUDIO_VOLUME_MAX * sLook.volume / 100,
++                                    PSP_AUDIO_VOLUME_MAX * sLook.volume / 100, out[buffer]);
+         buffer ^= 1;
+     }
+     return 0;
+@@ -748,6 +967,18 @@ bool PspHw_WriteFileSafely(const char *path, const void *data, size_t size)
+     return true;
+ }
+ 
++uint64_t PspHw_FileTime(const char *path)
++{
++    SceIoStat stat;
++    const ScePspDateTime *t = (const ScePspDateTime *)&stat.sce_st_mtime;
++
++    memset(&stat, 0, sizeof(stat));
++    if (sceIoGetstat(path, &stat) < 0)
++        return 0;
++    return (((((uint64_t)t->year * 100 + t->month) * 100 + t->day) * 100 + t->hour) * 100 + t->minute) * 100
++           + t->second;
++}
++
+ bool PspHw_RemoveFile(const char *path)
+ {
+     return sceIoRemove(path) >= 0;
+diff --git a/src/platform/psp_text.c b/src/platform/psp_text.c
+new file mode 100644
+index 000000000..0b4e5d761
+--- /dev/null
++++ b/src/platform/psp_text.c
+@@ -0,0 +1,69 @@
++#if defined(PORTABLE) && defined(__PSP__)
++#include "global.h"
++#include "main.h"
++#include "platform/psp_text.h"
++
++struct PspTextSettings gPspText = {1, 1, 5, 3, 1, 15, 10};
++bool8 gPspTextCounting;
++
++static u32 sFrame, sLastWait, sShown;
++static u16 sWords;
++static bool8 sInWord;
++
++void PspText_Frame(void)
++{
++    sFrame++;
++}
++
++void PspText_Glyph(u16 glyph)
++{
++    if (!gPspTextCounting)
++        return;
++    if (glyph == 0)
++        sInWord = FALSE;
++    else if (!sInWord)
++    {
++        sInWord = TRUE;
++        sWords++;
++    }
++}
++
++void PspText_PageDone(void)
++{
++    sWords = 0;
++    sInWord = FALSE;
++    sShown = 0;
++}
++
++static bool8 Turn(int time)
++{
++    // A new wait starts from nothing
++    if (sFrame - sLastWait > 1)
++        sShown = 0;
++    sLastWait = sFrame;
++    // 6 frames are a tenth of a second
++    if (gPspText.autoAdvance && JOY_HELD(A_BUTTON) && sShown >= (u32)time * 6)
++    {
++        PspText_PageDone();
++        return TRUE;
++    }
++    sShown++;
++    return FALSE;
++}
++
++bool8 PspText_AutoAdvance(void)
++{
++    int time = gPspText.shortTime;
++
++    if (sWords > gPspText.shortWords)
++        time += (sWords - gPspText.shortWords) * gPspText.perWord;
++    if (time > gPspText.longTime)
++        time = gPspText.longTime;
++    return Turn(time);
++}
++
++bool8 PspText_AutoStats(void)
++{
++    return Turn(gPspText.statsTime);
++}
++#endif // PORTABLE && __PSP__
+diff --git a/src/platform/psp_xbrz.c b/src/platform/psp_xbrz.c
+new file mode 100644
+index 000000000..082431b90
+--- /dev/null
++++ b/src/platform/psp_xbrz.c
+@@ -0,0 +1,280 @@
++/* 2x pixel-art scaling after the xBRZ algorithm by Zenju (GPL-3.0,
++ * https://sourceforge.net/projects/xbrz/), written for the PSP.
++ *
++ * Filtering every pixel of every picture is expensive, but most of a picture is
++ * the last one, shifted by the scrolling. So pictures and results lie in
++ * buffers that wrap around in both directions, at the place their background
++ * has in the world: scrolling moves the window over them, not the pixels. A
++ * block of 8x8 pixels is filtered again only if it or the 2 pixels around it
++ * (all the filter looks at) changed or have just come into view.
++ *
++ * When the whole picture changes there is not enough time. Blocks past the time
++ * limit show plain pixels and are filtered in one of the next pictures. */
++#if defined(PORTABLE) && defined(__PSP__)
++#include <pspkernel.h>
++#include "platform/psp_xbrz.h"
++#include <malloc.h>
++#include <math.h>
++#include <string.h>
++
++enum { B = 8, S = B + 4, IN_W = XBRZ_IN_STRIDE, IN_H = XBRZ_IN_ROWS, COLS = IN_W / B, ROWS = IN_H / B };
++#define FIELDS 0x01F07C1Fu /* r, g, b, five bits each, ten apart */
++
++static uint16_t *sIn[2], *sOut;
++static uint8_t *sDist;
++static int sCur;
++static bool sValid;
++static int sX, sY, sW, sH; /* the window: where the picture's top left lies */
++static uint8_t sPlain[ROWS][COLS]; /* not filtered yet */
++static uint8_t sChanged[ROWS][COLS];
++enum { CH_ANY = 1, CH_LEFT = 2, CH_RIGHT = 4, CH_TOP = 8, CH_BOTTOM = 16 }; /* in the 2 pixels at that side */
++unsigned gXbrzBlocks, gXbrzFiltered, gXbrzMicros;
++
++static inline uint32_t Spread(uint32_t c) { return (c & 0x1f) | ((c & 0x3e0) << 5) | ((c & 0x7c00) << 10); }
++static inline uint16_t Pack(uint32_t s) { return (uint16_t)(0x8000u | (s & 0x1f) | ((s >> 5) & 0x3e0) | ((s >> 10) & 0x7c00)); }
++/* Colour distance in YCbCr, from a table of the halved differences */
++static inline int Dist(uint32_t a, uint32_t b) {
++    const uint32_t d = a - b + 0x02008020u;
++    return sDist[((d >> 1) & 31) | ((d >> 6) & 0x3e0) | ((d >> 11) & 0x7c00)];
++}
++static inline uint32_t Mix(uint32_t front, uint32_t back, uint32_t of32) {
++    return ((front * of32 + back * (32 - of32)) >> 5) & FIELDS;
++}
++
++bool Xbrz_Init(void) {
++    const unsigned in = IN_W * IN_H * 2, out = in * 4;
++    uint8_t* p = memalign(64, in * 2 + out + 0x8000);
++    if (!p)
++        return false;
++    memset(p, 0, in * 2 + out);
++    sIn[0] = (uint16_t*)p;
++    sIn[1] = (uint16_t*)(p + in);
++    sOut = (uint16_t*)(p + in * 2);
++    sDist = p + in * 2 + out;
++    for (int i = 0; i < 0x8000; ++i) {
++        const float k = 2.0f * 255.0f / 31.0f;
++        const float r = (float)((i & 31) - 16) * k, g = (float)(((i >> 5) & 31) - 16) * k, b = (float)((i >> 10) - 16) * k;
++        const float y = 0.2627f * r + 0.6780f * g + 0.0593f * b;
++        const float cb = 0.5f / (1.0f - 0.0593f) * (b - y), cr = 0.5f / (1.0f - 0.2627f) * (r - y);
++        const float d = sqrtf(y * y + cb * cb + cr * cr);
++        sDist[i] = d > 255.0f ? 255 : (uint8_t)d;
++    }
++    return true;
++}
++
++uint16_t* Xbrz_Input(void) { return sIn[sCur ^ 1]; }
++
++enum { NONE, NORMAL, DOMINANT };
++enum { TL, TR, BR, BL };
++
++/* (bx, by): the block's place in the buffers */
++static void FilterBlock(const uint16_t* in, int bx, int by, uint16_t* out) {
++    uint32_t px[S][S];
++    uint8_t corner[S][S];
++    int column[S];
++    memset(corner, 0, sizeof(corner));
++    /* Outside the picture: its nearest pixel */
++    const int wx = (bx - sX) & (IN_W - 1), wy = (by - sY) & (IN_H - 1);
++    const int x0 = wx >= IN_W - B ? wx - IN_W : wx, y0 = wy >= IN_H - B ? wy - IN_H : wy;
++    for (int x = 0; x < S; ++x) {
++        int v = x0 + x - 2;
++        v = v < 0 ? 0 : v >= sW ? sW - 1 : v;
++        column[x] = (sX + v) & (IN_W - 1);
++    }
++    for (int y = 0; y < S; ++y) {
++        int v = y0 + y - 2;
++        v = v < 0 ? 0 : v >= sH ? sH - 1 : v;
++        const uint16_t* row = in + ((sY + v) & (IN_H - 1)) * IN_W;
++        for (int x = 0; x < S; ++x)
++            px[y][x] = Spread(row[column[x]]);
++    }
++    /* Which corners of which pixels get blended: look at each 2x2 group f g / j k */
++    for (int y = 1; y < B + 2; ++y) {
++        const uint32_t *r0 = px[y - 1], *r1 = px[y], *r2 = px[y + 1], *r3 = px[y + 2];
++        for (int x = 1; x < B + 2; ++x) {
++            const uint32_t f = r1[x], g = r1[x + 1], j = r2[x], k = r2[x + 1];
++            if ((f == g && j == k) || (f == j && g == k))
++                continue;
++            const int jg = Dist(r2[x - 1], f) + Dist(f, r0[x + 1]) + Dist(r3[x], k) + Dist(k, r1[x + 2]) + 4 * Dist(j, g);
++            const int fk = Dist(r1[x - 1], j) + Dist(j, r3[x + 1]) + Dist(r0[x], g) + Dist(g, r2[x + 2]) + 4 * Dist(f, k);
++            if (jg < fk) {
++                const unsigned v = jg * 18 < fk * 5 ? DOMINANT : NORMAL;
++                if (f != g && f != j) corner[y][x] |= v << (BR * 2);
++                if (k != j && k != g) corner[y + 1][x + 1] |= v << (TL * 2);
++            } else if (fk < jg) {
++                const unsigned v = fk * 18 < jg * 5 ? DOMINANT : NORMAL;
++                if (j != f && j != k) corner[y + 1][x] |= v << (TR * 2);
++                if (g != f && g != k) corner[y][x + 1] |= v << (BL * 2);
++            }
++        }
++    }
++    for (int y = 0; y < B; ++y, out += XBRZ_OUT_STRIDE * 2) {
++        for (int x = 0; x < B; ++x) {
++            const uint32_t e = px[y + 2][x + 2];
++            const unsigned c = corner[y + 2][x + 2];
++            uint32_t* const pair0 = (uint32_t*)(out + x * 2);
++            uint32_t* const pair1 = (uint32_t*)(out + x * 2 + XBRZ_OUT_STRIDE);
++            if (c == 0) {
++                const uint32_t v = Pack(e);
++                *pair0 = *pair1 = v | v << 16;
++                continue;
++            }
++            const uint32_t *u = &px[y + 1][x + 1], *m = &px[y + 2][x + 1], *d = &px[y + 3][x + 1];
++            const uint32_t n[8] = { u[0], u[1], u[2], m[2], d[2], d[1], d[0], m[0] }; /* clockwise from the top left */
++            uint32_t o[4] = { e, e, e, e };
++            for (int turn = 0; turn < 4; ++turn) {
++                const int at = (2 - turn) & 3, before = (at - 1) & 3, after = (at + 1) & 3;
++                const unsigned v = (c >> (at * 2)) & 3;
++                if (v == NONE)
++                    continue;
++                const int t = 8 - turn * 2;
++                const uint32_t nb = n[(1 + t) & 7], nc = n[(2 + t) & 7], nf = n[(3 + t) & 7], ni = n[(4 + t) & 7],
++                               nh = n[(5 + t) & 7], ng = n[(6 + t) & 7], nd = n[(7 + t) & 7];
++                bool line = true;
++                if (v != DOMINANT) {
++                    if (((c >> (before * 2)) & 3) != NONE && Dist(e, ng) >= 30) line = false;
++                    else if (((c >> (after * 2)) & 3) != NONE && Dist(e, nc) >= 30) line = false;
++                    else if (Dist(e, ni) >= 30 && Dist(ng, nh) < 30 && Dist(nh, ni) < 30 && Dist(ni, nf) < 30 && Dist(nf, nc) < 30)
++                        line = false;
++                }
++                const uint32_t p = Dist(e, nf) <= Dist(e, nh) ? nf : nh;
++                if (!line) {
++                    o[at] = Mix(p, o[at], 7);
++                    continue;
++                }
++                const int fg = Dist(nf, ng), hc = Dist(nh, nc);
++                const bool shallow = fg * 11 <= hc * 5 && e != ng && nd != ng;
++                const bool steep = hc * 11 <= fg * 5 && e != nc && nb != nc;
++                if (shallow) o[after] = Mix(p, o[after], 8);
++                if (steep) o[before] = Mix(p, o[before], 8);
++                o[at] = Mix(p, o[at], shallow && steep ? 27 : shallow || steep ? 24 : 16);
++            }
++            *pair0 = Pack(o[TL]) | (uint32_t)Pack(o[TR]) << 16;
++            *pair1 = Pack(o[BL]) | (uint32_t)Pack(o[BR]) << 16;
++        }
++    }
++}
++
++static void PlainBlock(const uint16_t* in, int x, int y, uint16_t* out) {
++    const uint16_t* r = in + y * IN_W + x;
++    for (int j = 0; j < B; ++j, r += IN_W, out += XBRZ_OUT_STRIDE * 2) {
++        uint32_t *a = (uint32_t*)out, *b = (uint32_t*)(out + XBRZ_OUT_STRIDE);
++        for (int i = 0; i < B; ++i)
++            a[i] = b[i] = (r[i] | 0x8000u) * 0x10001u;
++    }
++}
++
++/* What differs between the last two pictures in a block that is wholly in view */
++static unsigned ChangedInside(const uint16_t* cur, const uint16_t* old) {
++    const uint32_t *f = (const uint32_t*)cur, *g = (const uint32_t*)old;
++    uint32_t any = 0;
++    for (int y = 0; y < B; ++y, f += IN_W / 2, g += IN_W / 2)
++        any |= (f[0] ^ g[0]) | (f[1] ^ g[1]) | (f[2] ^ g[2]) | (f[3] ^ g[3]);
++    if (!any) /* nearly always */
++        return 0;
++    uint32_t left = 0, middle = 0, right = 0, top = 0, bottom = 0;
++    for (int y = 0; y < B; ++y, cur += IN_W, old += IN_W) {
++        const uint32_t *p = (const uint32_t*)cur, *q = (const uint32_t*)old;
++        const uint32_t l = p[0] ^ q[0], m = (p[1] ^ q[1]) | (p[2] ^ q[2]), r = p[3] ^ q[3];
++        left |= l;
++        middle |= m;
++        right |= r;
++        if (y < 2) top |= l | m | r;
++        if (y >= B - 2) bottom |= l | m | r;
++    }
++    return CH_ANY | (left ? CH_LEFT : 0) | (right ? CH_RIGHT : 0) | (top ? CH_TOP : 0) | (bottom ? CH_BOTTOM : 0);
++}
++/* ... in one at the edge, for its pixels from (x0, y0) to (x1, y1) */
++static unsigned ChangedAtEdge(const uint16_t* cur, const uint16_t* old, int x0, int y0, int x1, int y1) {
++    unsigned c = 0;
++    for (int y = y0; y < y1; ++y)
++        for (int x = x0; x < x1; ++x)
++            if (cur[y * IN_W + x] != old[y * IN_W + x])
++                c |= CH_ANY | (x < 2 ? CH_LEFT : 0) | (x >= B - 2 ? CH_RIGHT : 0) | (y < 2 ? CH_TOP : 0) | (y >= B - 2 ? CH_BOTTOM : 0);
++    return c;
++}
++
++/* Pixels of the new picture that the last one did not show: made different there */
++static void NewlySeen(const uint16_t* cur, uint16_t* old, int x0, int y0, int x1, int y1) {
++    for (int y = y0; y < y1; ++y) {
++        const int row = ((sY + y) & (IN_H - 1)) * IN_W;
++        for (int x = x0; x < x1; ++x) {
++            const int at = row + ((sX + x) & (IN_W - 1));
++            old[at] = cur[at] ^ 1;
++        }
++    }
++}
++
++const uint16_t* Xbrz_Run(int w, int h, int scrollX, int scrollY, unsigned timeLimit) {
++    const unsigned start = sceKernelGetSystemTimeLow();
++    uint16_t* old = sIn[sCur];
++    sCur ^= 1;
++    const uint16_t* in = sIn[sCur];
++    scrollX &= IN_W - 1;
++    scrollY &= IN_H - 1;
++    const int dx = ((scrollX - sX + IN_W / 2) & (IN_W - 1)) - IN_W / 2, dy = ((scrollY - sY + IN_H / 2) & (IN_H - 1)) - IN_H / 2;
++    if (w != sW || h != sH || dx < -64 || dx > 64 || dy < -64 || dy > 64)
++        sValid = false;
++    sX = scrollX;
++    sY = scrollY;
++    sW = w;
++    sH = h;
++    if (sValid) {
++        if (dx > 0) NewlySeen(in, old, w - dx, 0, w, h);
++        if (dx < 0) NewlySeen(in, old, 0, 0, -dx, h);
++        if (dy > 0) NewlySeen(in, old, 0, h - dy, w, h);
++        if (dy < 0) NewlySeen(in, old, 0, 0, w, -dy);
++    }
++    /* the blocks the window touches, and where the first begins in the picture (0 or less) */
++    const int left = -(sX & (B - 1)), top = -(sY & (B - 1));
++    const int cols = (w - left + B - 1) / B, rows = (h - top + B - 1) / B;
++    for (int r = 0; r < rows; ++r) {
++        const int y = top + r * B, row = ((sY + y) & (IN_H - 1)) / B;
++        for (int c = 0; c < cols; ++c) {
++            const int x = left + c * B, col = ((sX + x) & (IN_W - 1)) / B;
++            const int at = row * B * IN_W + col * B;
++            unsigned ch = CH_ANY;
++            if (sValid) {
++                if (x >= 0 && y >= 0 && x + B <= w && y + B <= h)
++                    ch = ChangedInside(in + at, old + at);
++                else
++                    ch = ChangedAtEdge(in + at, old + at, x < 0 ? -x : 0, y < 0 ? -y : 0, x + B > w ? w - x : B, y + B > h ? h - y : B);
++            }
++            sChanged[row][col] = ch;
++        }
++    }
++    /* Begin somewhere else each time, so that every block gets its turn. */
++    static unsigned first;
++    const unsigned all = (unsigned)(rows * cols);
++    first = (first + 211) % all;
++    bool late = false;
++    for (unsigned n = 0, i = first; n < all; ++n, i = i + 1 == all ? 0 : i + 1) {
++        const int r = (int)i / cols, c = (int)i % cols;
++        const int row = (((sY + top) / B) + r) & (ROWS - 1), col = (((sX + left) / B) + c) & (COLS - 1);
++        if (sValid && !sPlain[row][col] && !sChanged[row][col]) {
++            const uint8_t *above = sChanged[(row - 1) & (ROWS - 1)], *same = sChanged[row], *below = sChanged[(row + 1) & (ROWS - 1)];
++            const int before = (col - 1) & (COLS - 1), after = (col + 1) & (COLS - 1);
++            const bool u = r > 0, d = r + 1 < rows, l = c > 0, t = c + 1 < cols;
++            if (!((u && (above[col] & CH_BOTTOM)) || (d && (below[col] & CH_TOP)) || (l && (same[before] & CH_RIGHT)) || (t && (same[after] & CH_LEFT))
++                  || (u && l && (above[before] & (CH_BOTTOM | CH_RIGHT)) == (CH_BOTTOM | CH_RIGHT))
++                  || (u && t && (above[after] & (CH_BOTTOM | CH_LEFT)) == (CH_BOTTOM | CH_LEFT))
++                  || (d && l && (below[before] & (CH_TOP | CH_RIGHT)) == (CH_TOP | CH_RIGHT))
++                  || (d && t && (below[after] & (CH_TOP | CH_LEFT)) == (CH_TOP | CH_LEFT))))
++                continue;
++        }
++        uint16_t* o = sOut + row * B * 2 * XBRZ_OUT_STRIDE + col * B * 2;
++        if (late || (late = sceKernelGetSystemTimeLow() - start > timeLimit)) {
++            PlainBlock(in, col * B, row * B, o);
++            sPlain[row][col] = 1;
++            continue;
++        }
++        ++gXbrzFiltered;
++        FilterBlock(in, col * B, row * B, o);
++        sPlain[row][col] = 0;
++    }
++    gXbrzBlocks += all;
++    sValid = true;
++    gXbrzMicros += sceKernelGetSystemTimeLow() - start;
++    return sOut;
++}
++#endif // PORTABLE && __PSP__
+diff --git a/src/scrcmd.c b/src/scrcmd.c
+index 97b695ee2..50d19d8b2 100644
+--- a/src/scrcmd.c
++++ b/src/scrcmd.c
+@@ -38,6 +38,9 @@
+ #include "constants/maps.h"
+ #include "constants/sound.h"
+ #include "sloopsvc.h"
++#ifdef __PSP__
++#include "platform/psp_text.h"
++#endif
+ 
+ extern u16 (*const gSpecials[])(void);
+ extern u16 (*const gSpecialsEnd[])(void);
+@@ -1312,6 +1315,15 @@ bool8 ScrCmd_closemessage(struct ScriptContext * ctx)
+ 
+ static bool8 WaitForAorBPress(void)
+ {
++#ifdef __PSP__
++    if (JOY_NEW(A_BUTTON | B_BUTTON))
++    {
++        PspText_PageDone();
++        return TRUE;
++    }
++    if (PspText_AutoAdvance())
++        return TRUE;
++#endif
+     if (JOY_NEW(A_BUTTON))
+         return TRUE;
+     if (JOY_NEW(B_BUTTON))
+diff --git a/src/start_menu.c b/src/start_menu.c
+index 50030cb2c..a17bb8121 100644
+--- a/src/start_menu.c
++++ b/src/start_menu.c
+@@ -851,6 +851,14 @@ static u8 SaveDialogCB_DoSave(void)
+     {
+         TrySavingData(SAVE_NORMAL);
+     }
++#ifdef __PSP__
++    {
++        void Platform_ManualSaveDone(void);
++
++        if (gSaveAttemptStatus == SAVE_STATUS_OK)
++            Platform_ManualSaveDone();
++    }
++#endif
+     sSaveDialogCB = SaveDialogCB_PrintSaveResult;
+     return SAVECB_RETURN_CONTINUE;
+ }
+diff --git a/src/text.c b/src/text.c
+index 4a6d08bde..f30ea00b2 100644
+--- a/src/text.c
++++ b/src/text.c
+@@ -1,3 +1,7 @@
++#ifdef __PSP__
++#include "global.h"
++#include "platform/psp_text.h"
++#endif
+ #include "global.h"
+ #include "gflib.h"
+ #include "m4a.h"
+@@ -584,7 +588,17 @@ bool16 TextPrinterWaitWithDownArrow(struct TextPrinter *textPrinter)
+         {
+             result = TRUE;
+             PlaySE(SE_SELECT);
++#ifdef __PSP__
++            PspText_PageDone();
++#endif
++        }
++#ifdef __PSP__
++        else if (PspText_AutoAdvance())
++        {
++            result = TRUE;
++            PlaySE(SE_SELECT);
+         }
++#endif
+     }
+     return result;
+ }
+@@ -602,7 +616,17 @@ bool16 TextPrinterWait(struct TextPrinter *textPrinter)
+         {
+             result = TRUE;
+             PlaySE(SE_SELECT);
++#ifdef __PSP__
++            PspText_PageDone();
++#endif
++        }
++#ifdef __PSP__
++        else if (PspText_AutoAdvance())
++        {
++            result = TRUE;
++            PlaySE(SE_SELECT);
+         }
++#endif
+     }
+     return result;
+ }
+@@ -684,6 +708,9 @@ u16 RenderText(struct TextPrinter *textPrinter)
+         switch (currChar)
+         {
+         case CHAR_NEWLINE:
++#ifdef __PSP__
++            PspText_Glyph(0);
++#endif
+             textPrinter->printerTemplate.currentX = textPrinter->printerTemplate.x;
+             textPrinter->printerTemplate.currentY += gFonts[textPrinter->printerTemplate.fontId].maxLetterHeight + textPrinter->printerTemplate.lineSpacing;
+             return RENDER_REPEAT;
+@@ -847,6 +874,10 @@ u16 RenderText(struct TextPrinter *textPrinter)
+             return RENDER_FINISH;
+         }
+ 
++#ifdef __PSP__
++        PspText_Glyph(currChar);  // 0 is the space
++#endif
++
+         switch (subStruct->glyphId)
+         {
+         case FONT_SMALL:
+diff --git a/src/text_printer.c b/src/text_printer.c
+index e425ccb18..6e9dadf89 100644
+--- a/src/text_printer.c
++++ b/src/text_printer.c
+@@ -1,3 +1,8 @@
++#ifdef __PSP__
++#include "global.h"
++#include "text.h"
++#include "platform/psp_text.h"
++#endif
+ #include "global.h"
+ #include "window.h"
+ #include "text.h"
+@@ -91,6 +96,9 @@ bool16 AddTextPrinter(struct TextPrinterTemplate *textSubPrinter, u8 speed, void
+     if (speed != TEXT_SKIP_DRAW && speed != 0)
+     {
+         --sTempTextPrinter.textSpeed;
++#ifdef __PSP__
++        PspText_PageDone();
++#endif
+         sTextPrinters[textSubPrinter->windowId] = sTempTextPrinter;
+     }
+     else
+@@ -120,7 +128,39 @@ void RunTextPrinters(void)
+     {
+         if (sTextPrinters[i].active)
+         {
+-            u16 renderCmd = RenderFont(&sTextPrinters[i]);
++            u16 renderCmd;
++
++#ifdef __PSP__
++            gPspTextCounting = TRUE;
++            // Instant text: everything up to the next stop in this one frame
++            if (gPspText.instant && !gTextFlags.autoScroll)
++            {
++                struct TextPrinter *printer = &sTextPrinters[i];
++                bool8 printed = FALSE;
++                int steps = 0;
++
++                do
++                {
++                    if (printer->state == RENDER_STATE_HANDLE_CHAR)
++                        printer->delayCounter = 0;
++                    renderCmd = RenderFont(printer);
++                    printed |= renderCmd == RENDER_PRINT;
++                    if (renderCmd != RENDER_FINISH && printer->callback != NULL)
++                        printer->callback(&printer->printerTemplate, renderCmd);
++                } while (renderCmd != RENDER_FINISH && ++steps < 2000
++                         && (printer->state == RENDER_STATE_HANDLE_CHAR || printer->state == RENDER_STATE_SCROLL));
++                if (printed)
++                    CopyWindowToVram(printer->printerTemplate.windowId, COPYWIN_GFX);
++                if (renderCmd == RENDER_FINISH)
++                    printer->active = FALSE;
++                gPspTextCounting = FALSE;
++                continue;
++            }
++#endif
++            renderCmd = RenderFont(&sTextPrinters[i]);
++#ifdef __PSP__
++            gPspTextCounting = FALSE;
++#endif
+             switch (renderCmd)
+             {
+             case RENDER_PRINT:
