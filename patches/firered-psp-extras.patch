@@ -219,7 +219,7 @@ index 1f8bee725..f9f655db4 100644
 +}
 +#endif
 diff --git a/src/platform/psp.c b/src/platform/psp.c
-index 56d1f67b0..774e16b9f 100644
+index 56d1f67b0..e912ca453 100644
 --- a/src/platform/psp.c
 +++ b/src/platform/psp.c
 @@ -28,6 +28,16 @@
@@ -817,19 +817,7 @@ index 56d1f67b0..774e16b9f 100644
      if (sSettings.trace)
      {
          snprintf(path, sizeof(path), "%strace.bin", sBaseDir);
-@@ -1673,7 +2073,10 @@ int main(int argc, char **argv)
-     cgb_audio_init(AUDIO_SAMPLE_RATE);
- 
-     PspHw_AudioInit(AUDIO_SAMPLE_RATE);
--    PspHw_StartWatchdog();
-+    // Only for finding crashes, with the trace: a test of whether this thread is
-+    // what freezes the PSP when the CustomHOME plugin quits the game
-+    if (sSettings.trace)
-+        PspHw_StartWatchdog();
-     ResetIoRegisters();
-     AgbMain();
- 
-@@ -1763,6 +2166,8 @@ int main(int argc, char **argv)
+@@ -1763,6 +2163,8 @@ int main(int argc, char **argv)
  #endif
          sKeys = menuWasOpen ? 0 : MapButtons(buttons & ~sMaskedButtons);
  
@@ -838,7 +826,7 @@ index 56d1f67b0..774e16b9f 100644
  #ifdef CGB_BENCH
          if (sTotalFrames == 3500)
          {
-@@ -1844,6 +2249,7 @@ int main(int argc, char **argv)
+@@ -1844,6 +2246,7 @@ int main(int argc, char **argv)
          {
              SwitchSlotIfPending();
              ENTER_VBLANK();
@@ -846,7 +834,7 @@ index 56d1f67b0..774e16b9f 100644
              framesRun++;
              speedFrames++;
              timeStart = PspHw_Microseconds();
-@@ -1876,6 +2282,7 @@ int main(int argc, char **argv)
+@@ -1876,6 +2279,7 @@ int main(int argc, char **argv)
  #endif
                  image = image == images[0] ? images[1] : images[0];
                  DrawFrame(image);
@@ -854,7 +842,7 @@ index 56d1f67b0..774e16b9f 100644
                  speedDrawn++;
  #ifdef PSP_TEST
                  {
-@@ -1952,11 +2359,11 @@ int main(int argc, char **argv)
+@@ -1952,11 +2356,11 @@ int main(int argc, char **argv)
              // Its picture may still be on its way to the screen from last time
              PspHw_FinishPresent();
              DrawSavesScreen();
@@ -1186,7 +1174,7 @@ index 000000000..c4c85e8a9
 +    PspHw_Print(2, 30, COLOR_GRAY, "Left and Right: change   Circle: back");
 +}
 diff --git a/src/platform/psp_hw.c b/src/platform/psp_hw.c
-index 5bd300639..b71b97076 100644
+index 5bd300639..904cda43f 100644
 --- a/src/platform/psp_hw.c
 +++ b/src/platform/psp_hw.c
 @@ -1,6 +1,7 @@
@@ -1197,7 +1185,7 @@ index 5bd300639..b71b97076 100644
  #include <stdio.h>
  #include <string.h>
  #include <pspkernel.h>
-@@ -15,11 +16,13 @@
+@@ -15,10 +16,10 @@
  #include <pspsdk.h>
  
  #include "platform/psp_hw.h"
@@ -1206,14 +1194,10 @@ index 5bd300639..b71b97076 100644
  PSP_MODULE_INFO("Pokemon FireRed PSP", PSP_MODULE_USER, 1, 0);
  PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 -// Everything but 1 MB for the system's threads and their stacks
--PSP_HEAP_SIZE_KB(-1024);
-+// Everything but 4 MB, which is left for plugins like a HOME menu replacement
-+// (not confirmed to be what froze), and for the system's threads and stacks
-+PSP_HEAP_SIZE_KB(-4096);
+ PSP_HEAP_SIZE_KB(-1024);
  // pret's code has some big local arrays
  PSP_MAIN_THREAD_STACK_SIZE_KB(512);
- 
-@@ -37,6 +40,12 @@ static unsigned int __attribute__((aligned(64))) sDisplayList[64 * 1024];
+@@ -37,6 +38,12 @@ static unsigned int __attribute__((aligned(64))) sDisplayList[64 * 1024];
  // waits for the refresh to draw the next frame (see PspHw_Present)
  #define NUM_FRAME_BUFFERS 3
  static int sDrawIndex;
@@ -1226,7 +1210,7 @@ index 5bd300639..b71b97076 100644
  // Where the GU is drawing, as an offset into VRAM
  static void *sDrawBuffer;
  
-@@ -130,6 +139,8 @@ void PspHw_Init(void)
+@@ -130,6 +137,8 @@ void PspHw_Init(void)
      sDrawIndex = 2;   // buffer 1 is on the screen after sceGuDisplay
      sDrawBuffer = (void *)(uintptr_t)(sDrawIndex * FRAME_SIZE);
  
@@ -1235,7 +1219,7 @@ index 5bd300639..b71b97076 100644
      pspDebugScreenInitEx((void *)(0x44000000 + (uintptr_t)sDrawBuffer), PSP_DISPLAY_PIXEL_FORMAT_8888, 0);
      pspDebugScreenEnableBackColor(0);
  }
-@@ -322,6 +333,143 @@ uint64_t PspHw_Microseconds(void)
+@@ -322,6 +331,143 @@ uint64_t PspHw_Microseconds(void)
      return sceKernelGetSystemTimeWide();
  }
  
@@ -1379,7 +1363,7 @@ index 5bd300639..b71b97076 100644
  struct TexVertex
  {
      unsigned short u, v;
-@@ -346,7 +494,7 @@ unsigned int gPresentProfile[3];
+@@ -346,7 +492,7 @@ unsigned int gPresentProfile[3];
  
  void PspHw_FinishPresent(void);
  
@@ -1388,7 +1372,7 @@ index 5bd300639..b71b97076 100644
  {
      PspHw_FinishPresent();
  #ifdef PSP_PROFILE
-@@ -396,7 +544,41 @@ void PspHw_DrawGame(const uint16_t *image, int width, int stride, int scale, boo
+@@ -396,7 +542,41 @@ void PspHw_DrawGame(const uint16_t *image, int width, int stride, int scale, boo
      x = (SCREEN_WIDTH - w) / 2;
      y = (SCREEN_HEIGHT - h) / 2;
  
@@ -1431,7 +1415,7 @@ index 5bd300639..b71b97076 100644
  #ifdef PSP_PROFILE
      gPresentProfile[0] += sceKernelGetSystemTimeLow() - profStart;
      profStart = sceKernelGetSystemTimeLow();
-@@ -408,39 +590,75 @@ void PspHw_DrawGame(const uint16_t *image, int width, int stride, int scale, boo
+@@ -408,39 +588,75 @@ void PspHw_DrawGame(const uint16_t *image, int width, int stride, int scale, boo
      sceGuClear(GU_COLOR_BUFFER_BIT);
  
      sceGuEnable(GU_TEXTURE_2D);
@@ -1533,7 +1517,7 @@ index 5bd300639..b71b97076 100644
      // The game's fade over the whole frame (see DrawFrameFade): black or
      // white over the picture, as strong as the fade
      if ((fade & 0xFF) != 0)
-@@ -513,6 +731,36 @@ void PspHw_Present(void)
+@@ -513,6 +729,36 @@ void PspHw_Present(void)
      sPresentPending = true;
  }
  
@@ -1570,7 +1554,7 @@ index 5bd300639..b71b97076 100644
  void PspHw_FinishPresent(void)
  {
      if (!sPresentPending)
-@@ -549,6 +797,11 @@ void PspHw_FinishPresent(void)
+@@ -549,6 +795,11 @@ void PspHw_FinishPresent(void)
          sNumTextRuns = 0;
          sTextUsed = 0;
      }
@@ -1582,7 +1566,7 @@ index 5bd300639..b71b97076 100644
  
      // Shown at the next refresh without waiting for it; the next frame is
      // drawn in the buffer shown two frames ago, which the screen has left
-@@ -645,7 +898,8 @@ static int AudioThread(SceSize args, void *argp)
+@@ -645,7 +896,8 @@ static int AudioThread(SceSize args, void *argp)
              }
          }
          sRingRead = read;
@@ -1592,7 +1576,7 @@ index 5bd300639..b71b97076 100644
          buffer ^= 1;
      }
      return 0;
-@@ -748,6 +1002,34 @@ bool PspHw_WriteFileSafely(const char *path, const void *data, size_t size)
+@@ -748,6 +1000,34 @@ bool PspHw_WriteFileSafely(const char *path, const void *data, size_t size)
      return true;
  }
  
