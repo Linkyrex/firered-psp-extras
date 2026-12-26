@@ -91,7 +91,7 @@ index 000000000..0092a49ee
 +const uint16_t *Xbrz_Run(int w, int h, int scrollX, int scrollY, unsigned timeLimit);
 +extern unsigned gXbrzBlocks, gXbrzFiltered, gXbrzMicros;
 diff --git a/src/battle_controller_player.c b/src/battle_controller_player.c
-index d8e1fe71e..7764607c9 100644
+index d8e1fe71e..d5d024b3c 100644
 --- a/src/battle_controller_player.c
 +++ b/src/battle_controller_player.c
 @@ -1,3 +1,7 @@
@@ -136,7 +136,7 @@ index d8e1fe71e..7764607c9 100644
      {
          PlaySE(SE_SELECT);
          gSprites[gBattlerSpriteIds[gMultiUsePlayerCursor]].callback = SpriteCB_HideAsMoveTarget;
-@@ -439,8 +459,19 @@ void HandleInputChooseMove(void)
+@@ -439,8 +459,17 @@ void HandleInputChooseMove(void)
      bool32 canSelectTarget = FALSE;
      struct ChooseMoveStruct *moveInfo = (struct ChooseMoveStruct *)(&gBattleBufferA[gActiveBattler][4]);
  
@@ -145,13 +145,11 @@ index d8e1fe71e..7764607c9 100644
      PreviewDeterminativeMoveTargets();
 -    if (JOY_NEW(A_BUTTON))
 +#ifdef __PSP__
-+    // Holding A: the first move, while it has PP left
-+    if (!(gBattleTypeFlags & BATTLE_TYPE_LINK) && moveInfo->currentPp[0] != 0 && PspText_AutoFight())
-+    {
-+        MoveSelectionDestroyCursorAt(gMoveSelectionCursor[gActiveBattler]);
-+        gMoveSelectionCursor[gActiveBattler] = 0;
++    // Holding A: the move the cursor is on (the game keeps it on the last one
++    // used), while it has PP left
++    if (!(gBattleTypeFlags & BATTLE_TYPE_LINK) && moveInfo->currentPp[gMoveSelectionCursor[gActiveBattler]] != 0
++     && PspText_AutoFight())
 +        autoPick = TRUE;
-+    }
 +#endif
 +    if (JOY_NEW(A_BUTTON) || autoPick)
      {

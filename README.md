@@ -26,7 +26,7 @@ Everything is in the settings menu (the music note button), saved in `settings.i
 
 **Battles**
 - Every message and page takes the same short time (0.5 s) while A is held
-- Hold A to fight: FIGHT and the first move are picked for you; animations play in full
+- Hold A to fight: FIGHT and the move the cursor is on (the last one used) are confirmed; animations play in full
 
 **Autosave** (submenu, off by default)
 - After a battle
