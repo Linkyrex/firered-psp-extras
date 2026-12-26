@@ -219,7 +219,7 @@ index 1f8bee725..f9f655db4 100644
 +}
 +#endif
 diff --git a/src/platform/psp.c b/src/platform/psp.c
-index 56d1f67b0..b3516b10e 100644
+index 56d1f67b0..e912ca453 100644
 --- a/src/platform/psp.c
 +++ b/src/platform/psp.c
 @@ -28,6 +28,16 @@
@@ -371,7 +371,7 @@ index 56d1f67b0..b3516b10e 100644
 +                      "text_instant = %d\n"
 +                      "text_auto = %d\n"
 +                      "# Times in tenths of a second: for a page of up to text_short_words words,\n"
-+                      "# added for each further word, and at most\n"
++                      "# added for each further word (that one in hundredths), and at most\n"
 +                      "text_short = %d\n"
 +                      "text_short_words = %d\n"
 +                      "text_per_word_hundredths = %d\n"
