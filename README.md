@@ -4,6 +4,10 @@ Additions to [JustKidding23's PSP port of Pokémon FireRed](https://github.com/J
 a patch and a build script. This repository holds no game code, graphics, music
 or ROM of the original: the build fetches the port and uses **your own** ROM.
 
+![Title screen](images/title.png)
+
+![Settings menu](images/menu.png)
+
 ## What the patch adds
 
 Everything is in the settings menu (the music note button), saved in `settings.ini`.
@@ -18,6 +22,10 @@ Everything is in the settings menu (the music note button), saved in `settings.i
 - A page of text appears at once
 - Hold A to turn pages by itself; the time grows with the number of words
 - Level-up stat pages turn the same way
+
+**Battles**
+- Every message and page takes the same short time (0.5 s) while A is held
+- Hold A to fight: FIGHT and the first move are picked for you; animations play in full
 
 **Autosave** (submenu, off by default)
 - After a battle
