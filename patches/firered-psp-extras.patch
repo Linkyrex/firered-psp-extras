@@ -219,7 +219,7 @@ index 1f8bee725..f9f655db4 100644
 +}
 +#endif
 diff --git a/src/platform/psp.c b/src/platform/psp.c
-index 56d1f67b0..e912ca453 100644
+index 56d1f67b0..774e16b9f 100644
 --- a/src/platform/psp.c
 +++ b/src/platform/psp.c
 @@ -28,6 +28,16 @@
@@ -817,7 +817,19 @@ index 56d1f67b0..e912ca453 100644
      if (sSettings.trace)
      {
          snprintf(path, sizeof(path), "%strace.bin", sBaseDir);
-@@ -1763,6 +2163,8 @@ int main(int argc, char **argv)
+@@ -1673,7 +2073,10 @@ int main(int argc, char **argv)
+     cgb_audio_init(AUDIO_SAMPLE_RATE);
+ 
+     PspHw_AudioInit(AUDIO_SAMPLE_RATE);
+-    PspHw_StartWatchdog();
++    // Only for finding crashes, with the trace: a test of whether this thread is
++    // what freezes the PSP when the CustomHOME plugin quits the game
++    if (sSettings.trace)
++        PspHw_StartWatchdog();
+     ResetIoRegisters();
+     AgbMain();
+ 
+@@ -1763,6 +2166,8 @@ int main(int argc, char **argv)
  #endif
          sKeys = menuWasOpen ? 0 : MapButtons(buttons & ~sMaskedButtons);
  
@@ -826,7 +838,7 @@ index 56d1f67b0..e912ca453 100644
  #ifdef CGB_BENCH
          if (sTotalFrames == 3500)
          {
-@@ -1844,6 +2246,7 @@ int main(int argc, char **argv)
+@@ -1844,6 +2249,7 @@ int main(int argc, char **argv)
          {
              SwitchSlotIfPending();
              ENTER_VBLANK();
@@ -834,7 +846,7 @@ index 56d1f67b0..e912ca453 100644
              framesRun++;
              speedFrames++;
              timeStart = PspHw_Microseconds();
-@@ -1876,6 +2279,7 @@ int main(int argc, char **argv)
+@@ -1876,6 +2282,7 @@ int main(int argc, char **argv)
  #endif
                  image = image == images[0] ? images[1] : images[0];
                  DrawFrame(image);
@@ -842,7 +854,7 @@ index 56d1f67b0..e912ca453 100644
                  speedDrawn++;
  #ifdef PSP_TEST
                  {
-@@ -1952,11 +2356,11 @@ int main(int argc, char **argv)
+@@ -1952,11 +2359,11 @@ int main(int argc, char **argv)
              // Its picture may still be on its way to the screen from last time
              PspHw_FinishPresent();
              DrawSavesScreen();
