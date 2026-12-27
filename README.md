@@ -1,4 +1,4 @@
-# Extras for the Pokémon FireRed PSP port
+# Pokémon FireRed on PSP: extras for the native homebrew port
 
 Additions to [JustKidding23's PSP port of Pokémon FireRed](https://github.com/JustKidding23/Pokemon-FireRed-PSP):
 a patch and a build script. This repository holds no game code, graphics, music
@@ -36,6 +36,12 @@ Everything is in the settings menu (the music note button), saved in `settings.i
 - Starts working once the adventure has been saved by hand
 
 Autosave writes your save file. Keep a copy of it.
+
+## More PSP ports
+
+- [Apotris PSP Edition](https://github.com/Linkyrex/apotrisPSP) (block-stacking puzzle game)
+- [The Minish Cap for PSP](https://github.com/Linkyrex/minish-cap-psp)
+- [Pokémon Mystery Dungeon: Red Rescue Team for PSP](https://github.com/Linkyrex/pmd-red-psp)
 
 ## Build
 
